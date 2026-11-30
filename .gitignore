@@ -10,3 +10,12 @@ DerivedData/
 Pods/
 Podfile.lock
 **/.flutter-plugins-dependencies
+
+# JAES 共享入口与本地缓存
+/.jaes/
+/.opencode/
+/.cursor/rules/jaes.mdc
+/.clinerules/jaes.md
+/.kilo/kilo.jsonc
+/NUR.md
+/JerseyDocs/
