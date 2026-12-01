@@ -1,11 +1,10 @@
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:media_library/media_library.dart';
 import 'package:memory_app/l10n/app_localizations.dart';
 import 'package:memory_app/media_viewer/viewer_photo_gestures.dart';
+import 'package:memory_app/widgets/media_preview.dart';
 import 'package:memory_domain/memory_domain.dart';
 import 'package:video_player/video_player.dart';
 
@@ -21,6 +20,9 @@ class ViewerVideoPage extends StatefulWidget {
     required this.onDoubleTap,
     required this.onDismissUpdate,
     required this.onDismissEnd,
+    this.onDismissCancel,
+    this.showControls = true,
+    this.createController = _createController,
   });
 
   final MediaRepository repository;
@@ -30,65 +32,116 @@ class ViewerVideoPage extends StatefulWidget {
   final VoidCallback onDoubleTap;
   final ValueChanged<double> onDismissUpdate;
   final ValueChanged<double> onDismissEnd;
+  final VoidCallback? onDismissCancel;
+  final bool showControls;
+  final VideoPlayerController Function(Uri uri) createController;
 
   @override
   State<ViewerVideoPage> createState() => _ViewerVideoPageState();
 }
 
+VideoPlayerController _createController(Uri uri) =>
+    uri.scheme == 'file' || uri.scheme.isEmpty
+    ? VideoPlayerController.file(File.fromUri(uri))
+    : VideoPlayerController.networkUrl(uri);
+
 class _ViewerVideoPageState extends State<ViewerVideoPage> {
-  Uint8List? _poster;
   VideoPlayerController? _controller;
-  bool _muted = false;
+  int _revision = 0;
+  bool _loading = false;
   bool _loadFailed = false;
 
   @override
   void initState() {
     super.initState();
-    widget.repository.loadThumbnail(widget.asset.id, size: 1200).then((bytes) {
-      if (mounted && bytes != null) setState(() => _poster = bytes);
-    });
-    _preparePlayback();
+    if (widget.isActive) _preparePlayback();
   }
 
   Future<void> _preparePlayback() async {
-    final url = await widget.repository.loadVideoPlaybackUrl(widget.asset.id);
-    if (!mounted || url == null) return;
+    if (!widget.isActive || _loading || _controller != null) return;
+    final revision = ++_revision;
+    _loading = true;
+    _loadFailed = false;
     try {
-      final uri = Uri.parse(url);
-      final controller = uri.scheme == 'file' || uri.scheme == ''
-          ? VideoPlayerController.file(File.fromUri(uri))
-          : VideoPlayerController.networkUrl(uri);
+      final url = await widget.repository.loadVideoPlaybackUrl(widget.asset.id);
+      if (!mounted || revision != _revision) return;
+      if (url == null || url.trim().isEmpty) {
+        _unavailable();
+        return;
+      }
+      final controller = widget.createController(Uri.parse(url));
+      _controller = controller;
       await controller.initialize();
-      if (!mounted) {
-        await controller.dispose();
+      if (!mounted || revision != _revision) return;
+      if (!controller.value.isInitialized || controller.value.hasError) {
+        _unavailable();
         return;
       }
       controller.addListener(_onPlaybackTick);
-      setState(() => _controller = controller);
+      setState(() => _loading = false);
     } on Object {
-      if (mounted) setState(() => _loadFailed = true);
+      if (mounted && revision == _revision) _unavailable();
+    }
+  }
+
+  void _releaseController() {
+    final controller = _controller;
+    _controller = null;
+    if (controller == null) return;
+    controller.removeListener(_onPlaybackTick);
+    // An error can be reported from a player listener; release it after the
+    // current notification stack unwinds.
+    Future<void>.microtask(controller.dispose).ignore();
+  }
+
+  void _unavailable() {
+    _releaseController();
+    setState(() {
+      _loading = false;
+      _loadFailed = true;
+    });
+  }
+
+  Future<void> _perform(
+    VideoPlayerController controller,
+    Future<void> Function() command,
+  ) async {
+    if (!widget.isActive || !identical(controller, _controller)) return;
+    try {
+      await command();
+    } on Object {
+      if (mounted && identical(controller, _controller)) _unavailable();
     }
   }
 
   void _onPlaybackTick() {
-    if (!mounted) return;
     final controller = _controller;
-    if (controller != null && !controller.value.isInitialized) return;
+    if (controller == null || !mounted) return;
+    if (controller.value.hasError) {
+      _unavailable();
+      return;
+    }
     setState(() {});
   }
 
   @override
   void didUpdateWidget(ViewerVideoPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.isActive && oldWidget.isActive) {
-      _controller?.pause();
+    if (widget.isActive != oldWidget.isActive ||
+        widget.asset.id != oldWidget.asset.id ||
+        !identical(widget.repository, oldWidget.repository)) {
+      _revision++;
+      _releaseController();
+      _loading = false;
+      _loadFailed = false;
+      if (widget.isActive) _preparePlayback();
     }
   }
 
   @override
   void dispose() {
-    _controller?.removeListener(_onPlaybackTick);
-    _controller?.dispose();
+    _revision++;
+    _releaseController();
     super.dispose();
   }
 
@@ -96,84 +149,96 @@ class _ViewerVideoPageState extends State<ViewerVideoPage> {
   Widget build(BuildContext context) {
     final controller = _controller;
     final l10n = AppLocalizations.of(context)!;
-    return RawGestureDetector(
-      behavior: HitTestBehavior.opaque,
-      gestures: <Type, GestureRecognizerFactory>{
-        TapSequenceRecognizer:
-            GestureRecognizerFactoryWithHandlers<TapSequenceRecognizer>(
-              () => TapSequenceRecognizer(
-                onTap: widget.onTap,
-                onDoubleTap: (_) => widget.onDoubleTap(),
-              ),
-              (instance) {},
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (!_loading && controller != null && controller.value.isInitialized)
+          Center(
+            child: AspectRatio(
+              aspectRatio: controller.value.aspectRatio,
+              child: VideoPlayer(controller),
             ),
-        VerticalDragGestureRecognizer:
-            GestureRecognizerFactoryWithHandlers<VerticalDragGestureRecognizer>(
-              () => VerticalDragGestureRecognizer(),
-              (instance) {
-                instance
-                  ..onStart = (_) {}
-                  ..onUpdate = (details) {
-                    widget.onDismissUpdate(details.primaryDelta ?? 0);
-                  }
-                  ..onEnd = (details) {
-                    widget.onDismissEnd(details.primaryVelocity ?? 0);
-                  }
-                  ..onCancel = () {
-                    widget.onDismissEnd(0);
-                  };
-              },
+          )
+        else
+          MediaPreview(
+            repository: widget.repository,
+            assetId: widget.asset.id,
+            size: detailPreviewSize,
+            fit: BoxFit.contain,
+            borderRadius: 0,
+          ),
+        // Playback controls and retry own their touches. Only the rest of the
+        // video surface participates in chrome / dismiss gestures.
+        RawGestureDetector(
+          behavior: HitTestBehavior.opaque,
+          gestures: <Type, GestureRecognizerFactory>{
+            TapSequenceRecognizer:
+                GestureRecognizerFactoryWithHandlers<TapSequenceRecognizer>(
+                  () => TapSequenceRecognizer(
+                    onTap: () => widget.onTap(),
+                    onDoubleTap: (_) => widget.onDoubleTap(),
+                  ),
+                  (instance) {},
+                ),
+            ViewerVerticalDragRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                  ViewerVerticalDragRecognizer
+                >(() => ViewerVerticalDragRecognizer(), (instance) {
+                  instance
+                    ..onStart = (_) {}
+                    ..onUpdate = (details) {
+                      widget.onDismissUpdate(details.primaryDelta ?? 0);
+                    }
+                    ..onEnd = (details) {
+                      widget.onDismissEnd(details.primaryVelocity ?? 0);
+                    }
+                    ..onCancel = widget.onDismissCancel;
+                }),
+          },
+        ),
+        if (widget.showControls &&
+            !_loading &&
+            controller != null &&
+            controller.value.isInitialized)
+          _VideoControls(
+            controller: controller,
+            perform: (command) => _perform(controller, command),
+            labels: (
+              play: l10n.viewerVideoPlay,
+              pause: l10n.viewerVideoPause,
+              mute: l10n.viewerVideoMute,
+              unmute: l10n.viewerVideoUnmute,
             ),
-      },
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (controller != null && controller.value.isInitialized)
-            Center(
-              child: AspectRatio(
-                aspectRatio: controller.value.aspectRatio,
-                child: VideoPlayer(controller),
-              ),
-            )
-          else if (_poster != null)
-            Image.memory(
-              _poster!,
-              fit: BoxFit.contain,
-              gaplessPlayback: true,
-              filterQuality: FilterQuality.low,
-            )
-          else
-            const SizedBox.shrink(),
-          if (controller != null && controller.value.isInitialized)
-            _VideoControls(
-              controller: controller,
-              muted: _muted,
-              onToggleMute: () {
-                setState(() {
-                  _muted = !_muted;
-                  controller.setVolume(_muted ? 0 : 1);
-                });
-              },
-              labels: (
-                play: l10n.viewerVideoPlay,
-                pause: l10n.viewerVideoPause,
-                mute: l10n.viewerVideoMute,
-                unmute: l10n.viewerVideoUnmute,
-              ),
-            )
-          else if (_loadFailed)
-            Align(
-              alignment: Alignment.bottomCenter,
+          )
+        else if (_loadFailed)
+          Center(
+            child: Material(
+              color: Colors.black87,
+              borderRadius: BorderRadius.circular(12),
               child: Padding(
-                padding: const EdgeInsets.only(bottom: 96),
-                child: Text(
-                  l10n.viewerVideoUnavailable,
-                  style: TextStyle(color: Colors.white.withValues(alpha: .7)),
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      l10n.viewerVideoUnavailable,
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _preparePlayback();
+                      }),
+                      child: Text(
+                        l10n.viewerRetry,
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 }
@@ -181,14 +246,12 @@ class _ViewerVideoPageState extends State<ViewerVideoPage> {
 class _VideoControls extends StatelessWidget {
   const _VideoControls({
     required this.controller,
-    required this.muted,
-    required this.onToggleMute,
+    required this.perform,
     required this.labels,
   });
 
   final VideoPlayerController controller;
-  final bool muted;
-  final VoidCallback onToggleMute;
+  final void Function(Future<void> Function()) perform;
   final ({String play, String pause, String mute, String unmute}) labels;
 
   @override
@@ -197,13 +260,15 @@ class _VideoControls extends StatelessWidget {
     final position = value.position;
     final duration = value.duration;
     final playing = value.isPlaying;
+    final muted = value.volume == 0;
     return Align(
-      alignment: Alignment.bottomCenter,
+      alignment: const Alignment(0, .4),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
         child: Row(
           children: [
             IconButton(
+              tooltip: playing ? labels.pause : labels.play,
               icon: Icon(
                 playing
                     ? Icons.pause_circle_outline
@@ -211,9 +276,8 @@ class _VideoControls extends StatelessWidget {
                 color: Colors.white,
                 size: 36,
               ),
-              onPressed: () {
-                playing ? controller.pause() : controller.play();
-              },
+              onPressed: () =>
+                  perform(playing ? controller.pause : controller.play),
             ),
             Text(
               _label(position),
@@ -231,7 +295,11 @@ class _VideoControls extends StatelessWidget {
                       .toDouble(),
                   max: duration.inMilliseconds.toDouble(),
                   onChanged: (value) {
-                    controller.seekTo(Duration(milliseconds: value.round()));
+                    perform(
+                      () => controller.seekTo(
+                        Duration(milliseconds: value.round()),
+                      ),
+                    );
                   },
                 ),
               ),
@@ -241,11 +309,13 @@ class _VideoControls extends StatelessWidget {
               style: const TextStyle(color: Colors.white70, fontSize: 12),
             ),
             IconButton(
+              tooltip: muted ? labels.unmute : labels.mute,
               icon: Icon(
                 muted ? Icons.volume_off : Icons.volume_up,
                 color: Colors.white,
               ),
-              onPressed: onToggleMute,
+              onPressed: () =>
+                  perform(() => controller.setVolume(muted ? 1 : 0)),
             ),
           ],
         ),

@@ -1,11 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:media_library/media_library.dart';
+import 'package:memory_app/l10n/app_localizations.dart';
 import 'package:memory_domain/memory_domain.dart';
 
-/// Memory-scoped thumbnail filmstrip (system Photos pattern):
-/// shows only the assets of the current memory, highlights the current
-/// photo, supports tap-to-jump and horizontal scrub with selection haptics.
+/// The focused thumbnail sits at the center of the strip. Dragging the strip
+/// selects the item crossing the center; tapping a thumbnail selects it directly.
 class ViewerFilmstrip extends StatefulWidget {
   const ViewerFilmstrip({
     super.key,
@@ -25,24 +28,33 @@ class ViewerFilmstrip extends StatefulWidget {
 }
 
 class _ViewerFilmstripState extends State<ViewerFilmstrip> {
-  static const double _itemExtent = 46;
-  static const double _gap = 4;
+  static const double _itemExtent = 50;
 
   late final ScrollController _scrollController;
+  late int _selectedIndex;
   bool _scrubbing = false;
+  bool _centerScheduled = false;
 
   @override
   void initState() {
     super.initState();
-    _scrollController = ScrollController();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _centerOnCurrent());
+    _selectedIndex = widget.currentIndex;
+    _scrollController = ScrollController(
+      initialScrollOffset: _selectedIndex * _itemExtent,
+      keepScrollOffset: false,
+    );
   }
 
   @override
   void didUpdateWidget(ViewerFilmstrip oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.currentIndex != widget.currentIndex && !_scrubbing) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _centerOnCurrent());
+    // The viewer echoes our own selections while the finger is still moving.
+    // Only an external page change should move the strip back into position.
+    if (widget.currentIndex != _selectedIndex ||
+        widget.assets.length != oldWidget.assets.length) {
+      _selectedIndex = widget.currentIndex;
+      _scrubbing = false;
+      _scheduleCenter();
     }
   }
 
@@ -52,89 +64,158 @@ class _ViewerFilmstripState extends State<ViewerFilmstrip> {
     super.dispose();
   }
 
-  void _centerOnCurrent() {
-    if (!mounted || !_scrollController.hasClients) return;
-    final target = widget.currentIndex * (_itemExtent + _gap);
-    final viewport = _scrollController.position.viewportDimension;
-    final max = _scrollController.position.maxScrollExtent;
-    final offset = (target - viewport / 2 + _itemExtent / 2).clamp(0.0, max);
-    _scrollController.animateTo(
-      offset,
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
+  void _scheduleCenter() {
+    if (_centerScheduled) return;
+    _centerScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _centerScheduled = false;
+      if (!mounted || _scrubbing || !_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      final target = (_selectedIndex * _itemExtent).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      final distance = (target - position.pixels).abs();
+      if (distance < 0.5) return;
+      if (distance > position.viewportDimension ||
+          MediaQuery.disableAnimationsOf(context)) {
+        _scrollController.jumpTo(target);
+      } else {
+        _scrollController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _select(int index, {required bool haptic}) {
+    if (index == _selectedIndex) return;
+    _selectedIndex = index;
+    if (haptic) HapticFeedback.selectionClick();
+    widget.onIndexSelected(index);
+  }
+
+  bool _onScroll(ScrollNotification event) {
+    if (event.depth != 0) return false;
+    if (event is ScrollStartNotification && event.dragDetails != null) {
+      _scrubbing = true;
+    } else if (event is ScrollUpdateNotification) {
+      if (event.dragDetails != null) _scrubbing = true;
+      if (_scrubbing) {
+        final index = (event.metrics.pixels / _itemExtent).round();
+        _select(
+          index.clamp(0, widget.assets.length - 1),
+          haptic: event.dragDetails != null,
+        );
+      }
+    } else if (event is ScrollEndNotification && _scrubbing) {
+      _scrubbing = false;
+      _scheduleCenter();
+    }
+    return false;
+  }
+
+  Widget _buildThumbnail(BuildContext context, int index) {
+    final l10n = AppLocalizations.of(context)!;
+    final asset = widget.assets[index];
+    final isCurrent = index == widget.currentIndex;
+    final type = switch (asset.type) {
+      MediaType.image => l10n.infoTypePhoto,
+      MediaType.livePhoto => l10n.infoTypeLivePhoto,
+      MediaType.video => l10n.infoTypeVideo,
+      MediaType.audio => '',
+    };
+    void select() {
+      _scrubbing = false;
+      _select(index, haptic: true);
+      _scheduleCenter();
+    }
+
+    return Semantics(
+      button: true,
+      selected: isCurrent,
+      label: type,
+      value: '${index + 1} / ${widget.assets.length}',
+      onTap: select,
+      excludeSemantics: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: select,
+        child: Center(
+          child: AnimatedContainer(
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 120),
+            curve: Curves.easeOut,
+            width: 46,
+            height: isCurrent ? 50 : 42,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color: isCurrent ? Colors.white : Colors.transparent,
+                width: 2,
+              ),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: _FilmstripThumb(
+                repository: widget.repository,
+                assetId: asset.id,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
-  }
-
-  void _handleScrubStart(DragStartDetails details) {
-    _scrubbing = true;
-  }
-
-  void _handleScrubUpdate(DragUpdateDetails details) {
-    final shift = (details.delta.dx / (_itemExtent + _gap)).round();
-    if (shift == 0) return;
-    final next = (widget.currentIndex + shift).clamp(
-      0,
-      widget.assets.length - 1,
-    );
-    if (next == widget.currentIndex) return;
-    HapticFeedback.selectionClick();
-    widget.onIndexSelected(next);
-  }
-
-  void _handleScrubEnd(DragEndDetails details) {
-    _scrubbing = false;
   }
 
   @override
   Widget build(BuildContext context) {
     if (widget.assets.length < 2) return const SizedBox.shrink();
     return SizedBox(
-      height: _itemExtent + 12,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onHorizontalDragStart: _handleScrubStart,
-        onHorizontalDragUpdate: _handleScrubUpdate,
-        onHorizontalDragEnd: _handleScrubEnd,
-        child: ListView.separated(
-          controller: _scrollController,
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          itemCount: widget.assets.length,
-          separatorBuilder: (_, _) => const SizedBox(width: _gap),
-          itemBuilder: (context, index) {
-            final isCurrent = index == widget.currentIndex;
-            return _FilmstripThumb(
-              repository: widget.repository,
-              asset: widget.assets[index],
-              isCurrent: isCurrent,
-              onTap: () => widget.onIndexSelected(index),
-            );
-          },
-        ),
+      height: 58,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final inset = ((constraints.maxWidth - _itemExtent) / 2).clamp(
+            0.0,
+            double.infinity,
+          );
+          return NotificationListener<ScrollNotification>(
+            onNotification: _onScroll,
+            child: ListView.builder(
+              controller: _scrollController,
+              scrollDirection: Axis.horizontal,
+              itemExtent: _itemExtent,
+              addAutomaticKeepAlives: false,
+              scrollCacheExtent: const ScrollCacheExtent.pixels(_itemExtent),
+              padding: EdgeInsets.symmetric(horizontal: inset),
+              itemCount: widget.assets.length,
+              itemBuilder: _buildThumbnail,
+            ),
+          );
+        },
       ),
     );
   }
 }
 
 class _FilmstripThumb extends StatefulWidget {
-  const _FilmstripThumb({
-    required this.repository,
-    required this.asset,
-    required this.isCurrent,
-    required this.onTap,
-  });
+  const _FilmstripThumb({required this.repository, required this.assetId});
 
   final MediaRepository repository;
-  final MediaAsset asset;
-  final bool isCurrent;
-  final VoidCallback onTap;
+  final String assetId;
 
   @override
   State<_FilmstripThumb> createState() => _FilmstripThumbState();
 }
 
 class _FilmstripThumbState extends State<_FilmstripThumb> {
-  Uint8List? _bytes;
+  static int _sequence = 0;
+  late String _requestId;
+  late Future<Uint8List?> _thumbnail;
 
   @override
   void initState() {
@@ -142,41 +223,51 @@ class _FilmstripThumbState extends State<_FilmstripThumb> {
     _load();
   }
 
+  @override
+  void didUpdateWidget(_FilmstripThumb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.assetId != widget.assetId ||
+        !identical(oldWidget.repository, widget.repository)) {
+      _cancel(oldWidget.repository);
+      _load();
+    }
+  }
+
   void _load() {
-    widget.repository.loadThumbnail(widget.asset.id, size: 120).then((bytes) {
-      if (mounted && bytes != null) setState(() => _bytes = bytes);
-    });
+    _requestId = 'filmstrip-${++_sequence}';
+    _thumbnail = widget.repository.loadThumbnail(
+      widget.assetId,
+      size: 120,
+      requestId: _requestId,
+    );
+  }
+
+  void _cancel(MediaRepository repository) {
+    unawaited(
+      repository.cancelThumbnailRequest(_requestId).catchError((Object _) {}),
+    );
   }
 
   @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: widget.onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOut,
-        width: 46,
-        height: widget.isCurrent ? 50 : 42,
-        margin: const EdgeInsets.symmetric(vertical: 2),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(
-            color: widget.isCurrent ? Colors.white : Colors.transparent,
-            width: 2,
-          ),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: _bytes == null
-              ? const ColoredBox(color: Colors.white12)
-              : Image.memory(
-                  _bytes!,
-                  fit: BoxFit.cover,
-                  gaplessPlayback: true,
-                  filterQuality: FilterQuality.low,
-                ),
-        ),
-      ),
-    );
+  void dispose() {
+    _cancel(widget.repository);
+    super.dispose();
   }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uint8List?>(
+    key: ValueKey(_requestId),
+    future: _thumbnail,
+    builder: (context, snapshot) {
+      final bytes = snapshot.data;
+      if (bytes == null || bytes.isEmpty) {
+        return const ColoredBox(color: Colors.white12);
+      }
+      return Image.memory(
+        bytes,
+        fit: BoxFit.cover,
+        filterQuality: FilterQuality.low,
+      );
+    },
+  );
 }

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_library/media_library.dart';
 import 'package:memory_app/l10n/app_localizations.dart';
 import 'package:memory_app/memory_detail/memory_detail_page.dart';
+import 'package:memory_app/media_viewer/media_viewer_page.dart';
 import 'package:memory_app/widgets/media_preview.dart';
 import 'package:memory_app/widgets/memory_card.dart';
 import 'package:memory_domain/memory_domain.dart';
@@ -70,6 +71,66 @@ void main() {
     await tester.pump();
 
     expect(repository.previewSizes, contains(detailPreviewSize));
+  });
+
+  testWidgets('same-place pair opens the selected dated photo', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final assets = [
+      MediaAsset(
+        id: 'latest',
+        type: MediaType.image,
+        creationDate: DateTime(2025),
+      ),
+      const MediaAsset(id: 'undated', type: MediaType.image),
+      MediaAsset(
+        id: 'earliest',
+        type: MediaType.livePhoto,
+        creationDate: DateTime(2021),
+      ),
+      MediaAsset(
+        id: 'video',
+        type: MediaType.video,
+        creationDate: DateTime(2022),
+      ),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: MemoryDetailPage(
+          candidate: _candidate(MemoryCandidateType.samePlaceAcrossYears),
+          allAssets: assets,
+          representativeAssets: [assets.first],
+          onBack: () {},
+          ai: const MockAiProvider(),
+          repository: _RecordingMediaRepository(),
+          ranker: _NoopRanker(),
+          contextAssets: assets,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('从 2021 年到 2025 年，相册里有 3 个年份拍下了这个地方。'), findsOneWidget);
+    expect(find.text('同一个地方，不同年份'), findsOneWidget);
+    for (final id in ['earliest', 'latest']) {
+      final photo = find.byKey(ValueKey('year-pair-$id'));
+      expect(
+        photo.hitTestable(),
+        findsOneWidget,
+        reason: 'both opening photos are visible without scrolling',
+      );
+      await tester.tap(photo);
+      await tester.pumpAndSettle();
+      final viewer = tester.widget<MediaViewerPage>(
+        find.byType(MediaViewerPage),
+      );
+      expect(viewer.assets.map((a) => a.id), ['earliest', 'latest']);
+      expect(viewer.assets[viewer.initialIndex].id, id);
+      Navigator.of(tester.element(find.byType(MediaViewerPage))).pop();
+      await tester.pumpAndSettle();
+    }
   });
 }
 

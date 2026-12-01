@@ -18,7 +18,7 @@ class ViewerBottomBar extends StatelessWidget {
 
   final MediaAsset asset;
   final bool isFavorite;
-  final VoidCallback onToggleFavorite;
+  final VoidCallback? onToggleFavorite;
   final VoidCallback onShare;
   final VoidCallback onInfo;
   final VoidCallback onEdit;
@@ -32,10 +32,13 @@ class ViewerBottomBar extends StatelessWidget {
         _action(
           icon: isFavorite ? Icons.favorite : Icons.favorite_border,
           label: l10n.viewerFavorite,
-          onTap: () {
-            HapticFeedback.lightImpact();
-            onToggleFavorite();
-          },
+          selected: isFavorite,
+          onTap: onToggleFavorite == null
+              ? null
+              : () {
+                  HapticFeedback.lightImpact();
+                  onToggleFavorite!.call();
+                },
         ),
         _action(icon: Icons.ios_share, label: l10n.viewerShare, onTap: onShare),
         _action(
@@ -43,7 +46,8 @@ class ViewerBottomBar extends StatelessWidget {
           label: l10n.viewerInfo,
           onTap: onInfo,
         ),
-        _action(icon: Icons.tune, label: l10n.viewerEdit, onTap: onEdit),
+        if (asset.type == MediaType.image || asset.type == MediaType.livePhoto)
+          _action(icon: Icons.tune, label: l10n.viewerEdit, onTap: onEdit),
       ],
     );
   }
@@ -51,15 +55,32 @@ class ViewerBottomBar extends StatelessWidget {
   Widget _action({
     required IconData icon,
     required String label,
-    required VoidCallback onTap,
-  }) => Column(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      IconButton(
-        icon: Icon(icon, color: Colors.white, size: 24),
-        onPressed: onTap,
+    required VoidCallback? onTap,
+    bool? selected,
+  }) => Semantics(
+    button: true,
+    label: label,
+    toggled: selected,
+    enabled: onTap != null,
+    onTap: onTap,
+    child: ExcludeSemantics(
+      child: InkResponse(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, color: Colors.white, size: 24),
+              Text(
+                label,
+                style: const TextStyle(color: Colors.white70, fontSize: 11),
+              ),
+            ],
+          ),
+        ),
       ),
-      Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)),
-    ],
+    ),
   );
 }

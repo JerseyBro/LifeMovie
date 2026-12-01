@@ -16,6 +16,7 @@ Future<void> showViewerInfoSheet(
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    showDragHandle: true,
     backgroundColor: const Color(0xff1c1c1e),
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
@@ -51,9 +52,16 @@ class _InfoSheetState extends State<_InfoSheet> {
     super.initState();
     final location = widget.asset.location;
     if (location != null) {
-      widget.repository.loadPlaceLabel(location).then((label) {
-        if (mounted && label != null) setState(() => _placeLabel = label);
-      });
+      _resolvePlace(location);
+    }
+  }
+
+  Future<void> _resolvePlace(GeoPoint location) async {
+    try {
+      final label = await widget.repository.loadPlaceLabel(location);
+      if (mounted && label != null) setState(() => _placeLabel = label);
+    } on Exception {
+      // Date, type and dimensions are still available when offline.
     }
   }
 
@@ -89,7 +97,7 @@ class _InfoSheetState extends State<_InfoSheet> {
     ];
 
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(AppSpacing.large),
         child: Column(
           mainAxisSize: MainAxisSize.min,

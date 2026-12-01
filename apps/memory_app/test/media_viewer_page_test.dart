@@ -121,6 +121,59 @@ void main() {
   );
 
   testWidgets(
+    'upward swipe shows the current photo info and closing the sheet keeps its position',
+    (tester) async {
+      await tester.pumpWidget(
+        _wrap(
+          MediaViewerPage(
+            repository: _RecordingMediaRepository(),
+            assets: _assets(3),
+            initialIndex: 1,
+          ),
+        ),
+      );
+      await tester.dragFrom(const Offset(400, 330), const Offset(0, -180));
+      await tester.pumpAndSettle();
+      expect(find.text('照片信息'), findsOneWidget);
+      expect(find.text('2026年8月2日'), findsOneWidget);
+      await tester.tapAt(const Offset(200, 50));
+      await tester.pumpAndSettle();
+      expect(find.text('照片信息'), findsNothing);
+      expect(find.text('2 / 3'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a cancelled long downward drag never closes or strands the next drag',
+    (tester) async {
+      await tester.pumpWidget(
+        _wrap(
+          MediaViewerPage(
+            repository: _RecordingMediaRepository(),
+            assets: _assets(3),
+            initialIndex: 0,
+          ),
+        ),
+      );
+      final page = find.byType(PageView);
+      final resting = tester.getCenter(page);
+      final drag = await tester.startGesture(resting);
+      await drag.moveBy(const Offset(0, 150));
+      await tester.pump();
+      expect(tester.getCenter(page).dy, greaterThan(resting.dy + 80));
+      await drag.cancel();
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(page), resting);
+      await tester.dragFrom(resting, const Offset(0, 55));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(page), resting);
+      await tester.dragFrom(resting, const Offset(-480, 8));
+      await tester.pumpAndSettle();
+      expect(find.text('2 / 3'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'media preview separates feed thumbnail from high quality preview',
     (tester) async {
       final repository = _RecordingMediaRepository();

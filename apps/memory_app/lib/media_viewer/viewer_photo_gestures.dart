@@ -1,166 +1,137 @@
-import 'package:flutter/gestures.dart';
-import 'package:flutter/foundation.dart';
+import 'dart:async';
 
-/// A pinch recognizer that never steals single-finger gestures at 1x.
-///
-/// Contract (ADR_MEDIA_VIEWER_ARCHITECTURE):
-/// - Two pointers down -> accepted immediately (before any movement), so it
-///   wins the arena over PageView's horizontal drag and the dismiss drag.
-/// - One pointer -> only accepted when [canPan] is true (the photo is
-///   zoomed); otherwise the recognizer rejects itself on first movement so
-///   PageView (horizontal) and the dismiss drag (vertical) keep ownership.
-/// - With one of two pointers lifted, the remaining finger continues as a pan.
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+
+/// Owns a pinch as soon as the second finger lands, or a single drag when
+/// the photo was already magnified at touch-down.
 class PinchPanRecognizer extends OneSequenceGestureRecognizer {
   PinchPanRecognizer({
     required this.canPan,
     required this.onBegin,
     required this.onUpdate,
     required this.onEnd,
+    this.onTouchDown,
     super.debugOwner,
   });
 
   final bool Function() canPan;
+  final VoidCallback? onTouchDown;
   final void Function(PinchPanBeginDetails details) onBegin;
   final void Function(PinchPanUpdateDetails details) onUpdate;
   final void Function(PinchPanEndDetails details) onEnd;
 
   final Map<int, Offset> _pointers = {};
-  VelocityTracker? _tracker;
-  bool _accepted = false;
-  bool _isPan = false;
-  bool _moved = false;
-  double _lastSpan = 0;
+  Offset _down = Offset.zero;
+  bool _panAtDown = false;
+  bool _owned = false;
+  bool _lost = false;
+  double _span = 0;
+  VelocityTracker? _panVelocity;
 
   @override
   void addAllowedPointer(PointerDownEvent event) {
-    if (_pointers.isEmpty) {
-      _tracker = VelocityTracker.withKind(event.kind);
-      _accepted = false;
-      _isPan = false;
-      _moved = false;
-    }
     startTrackingPointer(event.pointer, event.transform);
-    _pointers[event.pointer] = event.position;
-    _tracker?.addPosition(event.timeStamp, event.position);
-    if (_pointers.length >= 2) {
-      _accept(isPan: false);
+    if (_pointers.isEmpty) {
+      _panAtDown = canPan();
+      _down = event.localPosition;
+      _lost = false;
+      _owned = false;
+      _panVelocity = VelocityTracker.withKind(event.kind)
+        ..addPosition(event.timeStamp, event.localPosition);
+      onTouchDown?.call();
     }
+    _pointers[event.pointer] = event.localPosition;
+    if (_lost) {
+      resolvePointer(event.pointer, GestureDisposition.rejected);
+    } else if (_pointers.length > 1) {
+      resolve(GestureDisposition.accepted);
+      if (!_lost) {
+        _owned = true;
+        _rebase(event);
+      }
+    }
+  }
+
+  Offset get _focal =>
+      _pointers.values.reduce((a, b) => a + b) / _pointers.length.toDouble();
+
+  double _spread(Offset center) =>
+      _pointers.values.fold(0.0, (sum, p) => sum + (p - center).distance) /
+      _pointers.length;
+
+  void _rebase(PointerEvent event) {
+    final center = _focal;
+    final single = _pointers.length == 1;
+    _span = _spread(center);
+    // Lifting one finger changes the centroid without moving the image. Start
+    // a new velocity history here so the lift itself cannot create a fling.
+    _panVelocity = single ? VelocityTracker.withKind(event.kind) : null;
+    _panVelocity?.addPosition(event.timeStamp, center);
+    onBegin(PinchPanBeginDetails(focalPoint: center, isPan: single));
   }
 
   @override
   void handleEvent(PointerEvent event) {
-    if (event is PointerMoveEvent && _pointers.containsKey(event.pointer)) {
-      _pointers[event.pointer] = event.position;
-      _tracker?.addPosition(event.timeStamp, event.position);
-      if (!_accepted) {
-        _moved = _moved || event.delta.distance > kTouchSlop;
-        if (!_moved) return;
-        if (canPan()) {
-          _accept(isPan: true);
-        } else {
-          resolve(GestureDisposition.rejected);
-          _reset();
+    if (!_pointers.containsKey(event.pointer)) return;
+    if (event is PointerMoveEvent && !_lost) {
+      _pointers[event.pointer] = event.localPosition;
+      if (_pointers.length == 1) {
+        _panVelocity?.addPosition(event.timeStamp, event.localPosition);
+      }
+      if (!_owned) {
+        if ((event.localPosition - _down).distance <=
+            computeHitSlop(event.kind, gestureSettings)) {
           return;
         }
+        // A second finger may still arrive while neither axis has won.
+        if (!_panAtDown) return;
+        resolve(GestureDisposition.accepted);
+        if (_lost) return;
+        _owned = true;
+        onBegin(PinchPanBeginDetails(focalPoint: _down, isPan: true));
       }
-      _fireUpdate();
-    } else if (event is PointerUpEvent) {
-      _pointers.remove(event.pointer);
-      if (_pointers.isEmpty) {
-        if (_accepted) {
-          final velocity = _tracker?.getVelocity() ?? Velocity.zero;
-          onEnd(PinchPanEndDetails(velocity: velocity, isPan: _isPan));
-        }
-        resolve(
-          _accepted ? GestureDisposition.accepted : GestureDisposition.rejected,
-        );
-        _reset();
-      } else {
-        // One finger lifted: continue with the remaining finger as pan.
-        if (_accepted) _accept(isPan: true);
-      }
-    } else if (event is PointerCancelEvent) {
-      _pointers.remove(event.pointer);
-      if (_pointers.isEmpty) {
-        if (_accepted) {
-          onEnd(
-            PinchPanEndDetails(
-              velocity: Velocity.zero,
-              isPan: _isPan,
-              cancelled: true,
-            ),
-          );
-        }
-        _reset();
-      }
-    }
-  }
-
-  void _accept({required bool isPan}) {
-    _accepted = true;
-    _isPan = isPan;
-    resolve(GestureDisposition.accepted);
-    _recomputeSpan();
-    onBegin(PinchPanBeginDetails(focalPoint: _focalPoint(), isPan: isPan));
-  }
-
-  void _fireUpdate() {
-    final count = _pointers.length;
-    if (count >= 2) {
-      final span = _currentSpan();
-      var ratio = 1.0;
-      if (_lastSpan > 0 && span > 0) ratio = span / _lastSpan;
-      _lastSpan = span;
+      final center = _focal;
+      final nextSpan = _spread(center);
+      final ratio = _span > 0 && nextSpan > 0 ? nextSpan / _span : 1.0;
+      _span = nextSpan;
       onUpdate(
         PinchPanUpdateDetails(
-          focalPoint: _focalPoint(),
+          focalPoint: center,
           scaleDelta: ratio,
-          pointerCount: count,
-        ),
-      );
-    } else if (count == 1) {
-      onUpdate(
-        PinchPanUpdateDetails(
-          focalPoint: _pointers.values.first,
-          scaleDelta: 1,
-          pointerCount: 1,
+          pointerCount: _pointers.length,
         ),
       );
     }
-  }
-
-  double _currentSpan() {
-    if (_pointers.length < 2) return 0;
-    final it = _pointers.values.iterator;
-    it.moveNext();
-    final a = it.current;
-    it.moveNext();
-    final b = it.current;
-    return (a - b).distance;
-  }
-
-  void _recomputeSpan() {
-    _lastSpan = _currentSpan();
-  }
-
-  Offset _focalPoint() {
-    if (_pointers.isEmpty) return Offset.zero;
-    if (_pointers.length == 1) return _pointers.values.first;
-    var x = 0.0;
-    var y = 0.0;
-    for (final p in _pointers.values) {
-      x += p.dx;
-      y += p.dy;
+    if (event is PointerUpEvent || event is PointerCancelEvent) {
+      final single = _pointers.length == 1;
+      final cancelled = event is PointerCancelEvent;
+      _pointers.remove(event.pointer);
+      if (_owned && (single || cancelled)) {
+        _owned = false;
+        _lost = true;
+        onEnd(
+          PinchPanEndDetails(
+            isPan: single,
+            velocity: cancelled
+                ? Velocity.zero
+                : _panVelocity?.getVelocity() ?? Velocity.zero,
+            cancelled: cancelled,
+          ),
+        );
+      } else if (_owned) {
+        _rebase(event);
+      }
+      resolvePointer(event.pointer, GestureDisposition.rejected);
+      stopTrackingPointer(event.pointer);
     }
-    return Offset(x / _pointers.length, y / _pointers.length);
   }
 
-  void _reset() {
-    _pointers.clear();
-    _accepted = false;
-    _isPan = false;
-    _moved = false;
-    _lastSpan = 0;
+  @override
+  void rejectGesture(int pointer) {
+    // Keep tracking until up: after paging/dismiss has won, a later second
+    // pointer must not start a competing zoom in this sequence.
+    if (_pointers.containsKey(pointer)) _lost = true;
   }
 
   @override
@@ -198,81 +169,134 @@ class PinchPanEndDetails {
   final bool cancelled;
 }
 
-/// Tap + double-tap in ONE recognizer.
-///
-/// Flutter's DoubleTapGestureRecognizer cannot coexist with an instantly-
-/// accepting tap recognizer: it relies on holding the first tap's arena,
-/// which an immediate tap recognizer steals (that hold is exactly what
-/// causes the standard ~300ms tap delay). So the viewer owns the sequence:
-/// a tap fires immediately; if the next tap lands within the double-tap
-/// window, onDoubleTap fires and the shell reverts the chrome toggle.
-class TapSequenceRecognizer extends OneSequenceGestureRecognizer {
-  TapSequenceRecognizer({
-    required this.onTap,
-    required this.onDoubleTap,
-    super.debugOwner,
-  });
+/// Only claims a predominantly vertical drag. The first accepted movement is
+/// included, and an OS cancellation is distinct from a user lifting a finger.
+class ViewerVerticalDragRecognizer extends OneSequenceGestureRecognizer {
+  GestureDragStartCallback? onStart;
+  GestureDragUpdateCallback? onUpdate;
+  GestureDragEndCallback? onEnd;
+  GestureDragCancelCallback? onCancel;
 
-  final VoidCallback onTap;
-  final ValueChanged<Offset> onDoubleTap;
-
-  static const Duration _doubleTapWindow = Duration(milliseconds: 300);
-  static const double _doubleTapSlop = 48;
-
-  Offset? _downPosition;
-  DateTime? _lastTapTime;
-  Offset? _lastTapPosition;
-  bool _moved = false;
+  int? _pointer;
+  Offset _down = Offset.zero;
+  Offset _last = Offset.zero;
+  bool _dragging = false;
+  VelocityTracker? _velocity;
 
   @override
   void addAllowedPointer(PointerDownEvent event) {
+    if (_pointer != null) return;
     startTrackingPointer(event.pointer, event.transform);
-    _downPosition = event.position;
-    _moved = false;
+    _pointer = event.pointer;
+    _down = _last = event.position;
+    _dragging = false;
+    _velocity = VelocityTracker.withKind(event.kind)
+      ..addPosition(event.timeStamp, event.position);
   }
 
   @override
   void handleEvent(PointerEvent event) {
-    if (event is PointerMoveEvent && _downPosition != null) {
-      if ((event.position - _downPosition!).distance > kTouchSlop) {
-        _moved = true;
-        resolve(GestureDisposition.rejected);
-        _downPosition = null;
+    if (_pointer != event.pointer) return;
+    if (event is PointerMoveEvent) {
+      _velocity?.addPosition(event.timeStamp, event.position);
+      if (!_dragging) {
+        final delta = event.position - _down;
+        final slop = computeHitSlop(event.kind, gestureSettings);
+        if (delta.dx.abs() <= slop && delta.dy.abs() <= slop) return;
+        if (delta.dy.abs() <= delta.dx.abs()) {
+          resolve(GestureDisposition.rejected);
+          return;
+        }
+        resolve(GestureDisposition.accepted);
+        if (_pointer == null) return;
+        _dragging = true;
+        onStart?.call(
+          DragStartDetails(globalPosition: _down, kind: event.kind),
+        );
       }
-    } else if (event is PointerUpEvent) {
-      if (_moved || _downPosition == null) {
-        resolve(GestureDisposition.rejected);
-        _downPosition = null;
-        return;
+      final dy = event.position.dy - _last.dy;
+      _last = event.position;
+      onUpdate?.call(
+        DragUpdateDetails(
+          globalPosition: event.position,
+          delta: Offset(0, dy),
+          primaryDelta: dy,
+        ),
+      );
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      if (_dragging) {
+        if (event is PointerCancelEvent) {
+          onCancel?.call();
+        } else {
+          final dy = _velocity?.getVelocity().pixelsPerSecond.dy ?? 0;
+          onEnd?.call(
+            DragEndDetails(
+              velocity: Velocity(pixelsPerSecond: Offset(0, dy)),
+              primaryVelocity: dy,
+            ),
+          );
+        }
       }
-      resolve(GestureDisposition.accepted);
-      _downPosition = null;
-      final now = DateTime.now();
-      final last = _lastTapTime;
-      final lastPosition = _lastTapPosition;
-      final isDouble =
-          last != null &&
-          lastPosition != null &&
-          now.difference(last) <= _doubleTapWindow &&
-          (event.position - lastPosition).distance <= _doubleTapSlop;
-      if (isDouble) {
-        _lastTapTime = null;
-        _lastTapPosition = null;
-        onDoubleTap(event.position);
-      } else {
-        _lastTapTime = now;
-        _lastTapPosition = event.position;
-        onTap();
-      }
-    } else if (event is PointerCancelEvent) {
       resolve(GestureDisposition.rejected);
-      _downPosition = null;
+      stopTrackingPointer(event.pointer);
     }
   }
 
   @override
-  void didStopTrackingLastPointer(int pointer) {}
+  void rejectGesture(int pointer) => stopTrackingPointer(pointer);
 
   @override
-  String get debugDescription => 'tap_sequence';
+  void didStopTrackingLastPointer(int pointer) {
+    _pointer = null;
+    _velocity = null;
+  }
+
+  @override
+  String get debugDescription => 'viewer_vertical_drag';
+}
+
+/// Uses the framework's primary-button tap arbitration, so pinch, controls,
+/// dragging or an OS cancellation can never be reported as completed taps.
+class TapSequenceRecognizer extends TapGestureRecognizer {
+  TapSequenceRecognizer({
+    required VoidCallback onTap,
+    required ValueChanged<Offset> onDoubleTap,
+    super.debugOwner,
+  }) {
+    onTapUp = (details) {
+      final previous = _lastPosition;
+      final doubleTap =
+          previous != null &&
+          (previous - details.globalPosition).distance <= 48;
+      _clearSequence();
+      if (doubleTap) {
+        onDoubleTap(details.globalPosition);
+      } else {
+        _lastPosition = details.globalPosition;
+        _timeout = Timer(kDoubleTapTimeout, _clearSequence);
+        onTap();
+      }
+    };
+  }
+
+  Timer? _timeout;
+  Offset? _lastPosition;
+
+  void _clearSequence() {
+    _timeout?.cancel();
+    _timeout = null;
+    _lastPosition = null;
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    _clearSequence();
+    super.rejectGesture(pointer);
+  }
+
+  @override
+  void dispose() {
+    _clearSequence();
+    super.dispose();
+  }
 }

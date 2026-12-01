@@ -1,9 +1,11 @@
+import 'dart:ui' as ui;
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_library/media_library.dart';
 import 'package:memory_app/l10n/app_localizations.dart';
-import 'package:memory_app/media_editor/edit_render.dart';
+import 'package:memory_app/media_editor/edited_photo.dart';
 import 'package:memory_app/media_editor/edit_recipe_store.dart';
 import 'package:memory_domain/memory_domain.dart';
 
@@ -32,17 +34,48 @@ class MediaEditorPage extends StatefulWidget {
 class _MediaEditorPageState extends State<MediaEditorPage> {
   late EditRecipe _recipe;
   Uint8List? _bytes;
+  double? _sourceAspect;
   int _tab = 0;
 
   @override
   void initState() {
     super.initState();
     _recipe = widget.initialRecipe ?? const EditRecipe();
-    widget.repository.loadPreview(widget.asset.id, maxPixelSize: 1200).then((
-      bytes,
-    ) {
-      if (mounted && bytes != null) setState(() => _bytes = bytes);
-    });
+    _sourceAspect = EditedPhoto.aspectOf(widget.asset);
+    _loadPreview();
+  }
+
+  Future<void> _loadPreview() async {
+    final bytes = await widget.repository.loadPreview(
+      widget.asset.id,
+      maxPixelSize: 1200,
+    );
+    if (!mounted || bytes == null) return;
+    setState(() => _bytes = bytes);
+    if (_sourceAspect != null) return;
+    // Only legacy assets lack dimensions. Read the encoded header, without
+    // requesting another preview or decoding a second pixel image.
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    try {
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      try {
+        if (mounted) {
+          setState(() => _sourceAspect = descriptor.width / descriptor.height);
+        }
+      } finally {
+        descriptor.dispose();
+      }
+    } on Exception {
+      // The image may be unreadable. Rotation and clearing a crop still work.
+    } finally {
+      buffer.dispose();
+    }
+  }
+
+  double? get _rotatedAspect {
+    final aspect = _sourceAspect;
+    if (aspect == null) return null;
+    return _recipe.rotationQuarterTurns.isOdd ? 1 / aspect : aspect;
   }
 
   @override
@@ -91,6 +124,7 @@ class _MediaEditorPageState extends State<MediaEditorPage> {
                 ),
                 _ => _CropPanel(
                   recipe: _recipe,
+                  rotatedAspect: _rotatedAspect,
                   onRotate: (turns) {
                     HapticFeedback.selectionClick();
                     setState(() => _recipe = _recipe.rotated(turns));
@@ -103,7 +137,9 @@ class _MediaEditorPageState extends State<MediaEditorPage> {
                     _recipe = aspect == EditAspectRatio.free
                         ? _recipe.copyWith(removeCrop: true)
                         : _recipe.copyWith(
-                            crop: EditCropRect.centerForAspect(aspect.value!),
+                            crop: EditCropRect.centerForAspect(
+                              aspect.value! / _rotatedAspect!,
+                            ),
                           );
                   }),
                 ),
@@ -168,44 +204,10 @@ class _PreviewPanel extends StatelessWidget {
     final image = bytes == null
         ? const ColoredBox(color: Colors.white12)
         : Image.memory(bytes!, fit: BoxFit.contain);
-    final quarterTurns = recipe.rotationQuarterTurns % 4;
-    final crop = recipe.crop;
-    final matrix = ColorFilter.matrix(
-      colorMatrixFor(recipe.adjustments, recipe.filter),
-    );
-
-    Widget content = Padding(
+    return Padding(
       padding: const EdgeInsets.all(AppSpacing.small),
-      child: image,
+      child: EditedPhoto(asset: asset, recipe: recipe, child: image),
     );
-    if (crop != null) {
-      content = AspectRatio(
-        aspectRatio: crop.width / crop.height,
-        child: ClipRect(
-          child: Align(
-            alignment: Alignment(
-              -1 + 2 * crop.left + crop.width,
-              -1 + 2 * crop.top + crop.height,
-            ),
-            widthFactor: crop.width,
-            heightFactor: crop.height,
-            child: content,
-          ),
-        ),
-      );
-    }
-    if (recipe.straightenDegrees != 0) {
-      content = ClipRect(
-        child: Transform.rotate(
-          angle: straightenRadians(recipe.straightenDegrees),
-          child: content,
-        ),
-      );
-    }
-    if (quarterTurns != 0) {
-      content = RotatedBox(quarterTurns: quarterTurns, child: content);
-    }
-    return ColorFiltered(colorFilter: matrix, child: content);
   }
 }
 
@@ -376,12 +378,14 @@ class _FilterPanel extends StatelessWidget {
 class _CropPanel extends StatelessWidget {
   const _CropPanel({
     required this.recipe,
+    required this.rotatedAspect,
     required this.onRotate,
     required this.onStraighten,
     required this.onAspect,
   });
 
   final EditRecipe recipe;
+  final double? rotatedAspect;
   final ValueChanged<int> onRotate;
   final ValueChanged<double> onStraighten;
   final ValueChanged<EditAspectRatio> onAspect;
@@ -440,7 +444,10 @@ class _CropPanel extends StatelessWidget {
               ChoiceChip(
                 label: Text(entry.value),
                 selected: _isAspectSelected(entry.key),
-                onSelected: (_) => onAspect(entry.key),
+                onSelected:
+                    entry.key == EditAspectRatio.free || rotatedAspect != null
+                    ? (_) => onAspect(entry.key)
+                    : null,
               ),
           ],
         ),
@@ -451,7 +458,7 @@ class _CropPanel extends StatelessWidget {
   bool _isAspectSelected(EditAspectRatio aspect) {
     final crop = recipe.crop;
     if (aspect == EditAspectRatio.free) return crop == null;
-    if (crop == null) return false;
-    return crop == EditCropRect.centerForAspect(aspect.value!);
+    if (crop == null || rotatedAspect == null) return false;
+    return crop == EditCropRect.centerForAspect(aspect.value! / rotatedAspect!);
   }
 }

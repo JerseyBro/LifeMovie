@@ -24,6 +24,26 @@ void main() {
   });
 
   test(
+    'mixed pages leave video poster and playback requests to the video page',
+    () async {
+      final repo = _RecordingMediaRepository();
+      final loader = ViewerMediaLoader(
+        repository: repo,
+        assets: [
+          MediaAsset(id: 'before', type: MediaType.image),
+          MediaAsset(id: 'movie', type: MediaType.video),
+          MediaAsset(id: 'after', type: MediaType.livePhoto),
+        ],
+      );
+      addTearDown(loader.dispose);
+      loader.focus(1);
+      await _drain();
+      expect(repo.previewedAssets, {'before', 'after'});
+      expect(repo.thumbAssets, {'before', 'after'});
+    },
+  );
+
+  test(
     'loader cancels in-flight preview requests outside the focus window',
     () async {
       final repository = _InFlightPreviewRepository();
@@ -32,16 +52,14 @@ void main() {
       loader.focus(0);
       await _drain();
       expect(repository.previewedAssets, {'asset-0', 'asset-1'});
+      final previousRequests = Set.of(repository.requests.keys);
 
       loader.focus(3);
       await _drain();
 
       expect(
         repository.cancelledRequestIds,
-        containsAll(<String>[
-          'viewer-preview-asset-0-0',
-          'viewer-preview-asset-1-1',
-        ]),
+        containsAll(previousRequests),
         reason: 'requests outside the new window must be cancelled',
       );
     },
@@ -96,6 +114,35 @@ void main() {
 
     expect(repository.cancelledRequestIds.length, greaterThanOrEqualTo(3));
   });
+
+  test(
+    'rapid scrub back ignores a cancelled request for the same photo',
+    () async {
+      final repo = _InFlightPreviewRepository();
+      final loader = _loader(repo, 8);
+      var updates = 0;
+      loader.addListener(() => updates++);
+      loader.focus(0);
+      final first = repo.latestByAsset['asset-0']!;
+      loader.focus(6);
+      loader.focus(0);
+      final current = repo.latestByAsset['asset-0']!;
+      expect(current, isNot(same(first)));
+      first.complete(null);
+      await _drain();
+      expect(loader.isPreviewFailed(0), isFalse);
+      current.complete(Uint8List.fromList([7]));
+      await _drain();
+      expect(loader.previewFor(0), [7]);
+      loader.dispose();
+      final afterClose = updates;
+      for (final request in repo.requests.values.where((r) => !r.isCompleted)) {
+        request.complete(Uint8List.fromList([1]));
+      }
+      await _drain();
+      expect(updates, afterClose);
+    },
+  );
 }
 
 ViewerMediaLoader _loader(_RecordingMediaRepository repository, int count) =>
@@ -190,6 +237,9 @@ class _RecordingMediaRepository implements MediaRepository {
 /// Previews never complete: models in-flight high-quality requests so
 /// cancellation paths can be exercised.
 class _InFlightPreviewRepository extends _RecordingMediaRepository {
+  final requests = <String, Completer<Uint8List?>>{};
+  final latestByAsset = <String, Completer<Uint8List?>>{};
+
   @override
   Future<Uint8List?> loadPreview(
     String assetId, {
@@ -197,7 +247,10 @@ class _InFlightPreviewRepository extends _RecordingMediaRepository {
     String? requestId,
   }) {
     previewedAssets.add(assetId);
-    return Completer<Uint8List?>().future;
+    final request = Completer<Uint8List?>();
+    requests[requestId!] = request;
+    latestByAsset[assetId] = request;
+    return request.future;
   }
 }
 
