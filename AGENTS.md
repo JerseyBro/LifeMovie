@@ -78,26 +78,3 @@ Every rule, ranker, repository behavior, permission mapping, and cross-package p
 ## Git
 
 One clear task per commit; no real photos, secrets, generated build outputs, or private test material.
-
-<!-- JAES:BEGIN -->
-# JAES Lite · lifemovie
-
-开始任务时读取 `.jaes/ENTRY.md`。新克隆缺少该文件时，在业务仓根目录执行下列命令。
-需要 Git、Bash、Python 3 和中央仓读取权限。固定提交为 `96a6be28b0057f60377dddf0316937a81a226232`。
-
-```sh
-(
-  set -eu
-  test "$(pwd -P)" = "$(git rev-parse --show-toplevel)"
-  src=$(mktemp -d)
-  trap 'rm -rf "$src"' EXIT
-  git -C "$src" init -q
-  git -C "$src" remote add origin git@github.com:JerseyBro/jaes-lite.git
-  git -C "$src" fetch -q --depth=1 --no-tags origin refs/tags/v2.8.1:refs/tags/v2.8.1
-  test "$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')" = 96a6be28b0057f60377dddf0316937a81a226232
-  git -C "$src" checkout -q --detach 96a6be28b0057f60377dddf0316937a81a226232
-  bash "$src/scripts/sync-target.sh" update --target "$PWD" --project lifemovie --mode shared
-  bash "$src/scripts/sync-target.sh" check --target "$PWD" --expected-commit 96a6be28b0057f60377dddf0316937a81a226232
-)
-```
-<!-- JAES:END -->
