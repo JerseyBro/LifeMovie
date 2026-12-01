@@ -13,6 +13,7 @@ Future<void> showDiscoveryFilterSheet(
   BuildContext context, {
   required DiscoveryController controller,
   required MediaRepository repository,
+  PlaceLabelResolver? placeLabels,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -22,7 +23,7 @@ Future<void> showDiscoveryFilterSheet(
     ),
     builder: (context) => _FilterSheet(
       controller: controller,
-      placeLabels: PlaceLabelResolver(repository),
+      placeLabels: placeLabels ?? PlaceLabelResolver(repository),
     ),
   );
 }

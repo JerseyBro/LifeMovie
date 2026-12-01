@@ -13,6 +13,27 @@ class MemoryCandidateCopy {
 class MemoryCandidateCopyMapper {
   const MemoryCandidateCopyMapper();
 
+  /// [byYear] contains the accessible dated media, in chronological order.
+  String? storyFact(
+    MemoryCandidateType type,
+    Map<int, List<MediaAsset>> byYear,
+    AppLocalizations l10n,
+    String Function(DateTime date) formatDate,
+  ) {
+    if (byYear.isEmpty) return null;
+    final first = byYear.values.first.first.creationDate!;
+    final last = byYear.values.last.last.creationDate!;
+    if (byYear.length > 1) {
+      return type == MemoryCandidateType.samePlaceAcrossYears
+          ? l10n.storyFactSamePlace(first.year, last.year, byYear.length)
+          : l10n.storyFactAcrossYears(first.year, last.year, byYear.length);
+    }
+    if (first.month == last.month && first.day == last.day) {
+      return l10n.storyFactOneDate(formatDate(first));
+    }
+    return l10n.storyFactDateRange(formatDate(first), formatDate(last));
+  }
+
   MemoryCandidateCopy map(MemoryCandidate candidate, AppLocalizations l10n) {
     switch (candidate.type) {
       case MemoryCandidateType.samePlaceAcrossYears:

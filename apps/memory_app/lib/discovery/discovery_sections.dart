@@ -15,11 +15,13 @@ class ActiveFilterChips extends StatelessWidget {
     required this.query,
     required this.onRemove,
     required this.onClearAll,
+    this.placeLabels = const {},
   });
 
   final MemoryDiscoveryQuery query;
   final void Function(DiscoveryFilterKey key, Object? value) onRemove;
   final VoidCallback onClearAll;
+  final Map<String, String> placeLabels;
 
   @override
   Widget build(BuildContext context) {
@@ -29,9 +31,7 @@ class ActiveFilterChips extends StatelessWidget {
         _chip('$year', () => onRemove(DiscoveryFilterKey.years, year)),
       for (final place in query.placeIds)
         _chip(
-          place.startsWith('cluster-')
-              ? '$l10n.filterPlacePrefix ${place.substring(8)}'
-              : place,
+          placeLabels[place] ?? l10n.filterPlacePrefix,
           () => onRemove(DiscoveryFilterKey.places, place),
         ),
       for (final person in query.personIds)

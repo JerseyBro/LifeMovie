@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:memory_app/presentation/select_year_pair.dart';
 import 'package:memory_domain/memory_domain.dart';
 import 'package:memory_engine/memory_engine.dart';
 
@@ -22,6 +23,7 @@ class DiscoveryController extends ChangeNotifier {
 
   /// Diversity-ordered "For You" feed (top of the ranked set).
   List<MemoryCandidate> feedCandidates = const [];
+  List<MediaAsset> heroYearPair = const [];
 
   List<MediaAsset> assets = const [];
 
@@ -29,6 +31,8 @@ class DiscoveryController extends ChangeNotifier {
   void Function(MemoryCandidate candidate)? onOpenCandidate;
 
   DiscoveryDimensionSummary? _dimensions;
+  MemoryContext _context = MemoryContext(assets: const []);
+  final _candidatePlaces = <String, Set<String>>{};
 
   void update({
     required List<MemoryCandidate> rankedCandidates,
@@ -38,7 +42,18 @@ class DiscoveryController extends ChangeNotifier {
     this.rankedCandidates = rankedCandidates;
     this.feedCandidates = feedCandidates;
     this.assets = assets;
+    _context = MemoryContext(assets: assets);
+    final hero = feedCandidates.firstOrNull;
+    heroYearPair = hero == null
+        ? const []
+        : selectYearPair(
+            hero.type,
+            hero.mediaIds
+                .map((id) => _context.assetsById[id])
+                .whereType<MediaAsset>(),
+          );
     _dimensions = null;
+    _candidatePlaces.clear();
     notifyListeners();
   }
 
@@ -55,31 +70,48 @@ class DiscoveryController extends ChangeNotifier {
 
   bool get hasActiveFilters => !query.isDefault;
 
+  List<MemoryCandidate> _filteredCandidates() => queryEngine.apply(
+    query,
+    rankedCandidates,
+    _context,
+    placeIdByAsset: query.placeIds.isEmpty
+        ? null
+        : dimensions()?.placeIdByAsset,
+  );
+
   /// The visible "For You" list: diversity feed when no filter is active,
   /// engine-filtered ranked set otherwise.
   List<MemoryCandidate> visibleCandidates() {
     if (!hasActiveFilters) return feedCandidates;
-    return queryEngine.apply(
-      query,
-      rankedCandidates,
-      MemoryContext(assets: assets),
-    );
+    return _filteredCandidates();
   }
 
-  List<MemoryCandidate> searchResults(String text) {
-    final base = hasActiveFilters
-        ? queryEngine.apply(
-            query,
-            rankedCandidates,
-            MemoryContext(assets: assets),
-          )
-        : rankedCandidates;
+  List<MemoryCandidate> searchResults(
+    String text, {
+    String Function(MemoryCandidate)? textOf,
+    Map<String, String> placeLabels = const {},
+  }) {
+    final base = hasActiveFilters ? _filteredCandidates() : rankedCandidates;
     if (text.trim().isEmpty) return base;
     return const DiscoverySearchService().search(
       query: text,
       candidates: base,
-      context: MemoryContext(assets: assets),
-      textOf: null,
+      context: _context,
+      textOf: (candidate) {
+        final copy = textOf?.call(candidate) ?? '';
+        if (placeLabels.isEmpty) return copy;
+        final placeIds = _candidatePlaces.putIfAbsent(candidate.id, () {
+          final byAsset = dimensions()?.placeIdByAsset;
+          return candidate.mediaIds
+              .map((id) => byAsset?[id])
+              .whereType<String>()
+              .toSet();
+        });
+        return [
+          copy,
+          ...placeIds.map((id) => placeLabels[id]).whereType<String>(),
+        ].join(' ');
+      },
     );
   }
 
@@ -128,5 +160,10 @@ class DiscoveryController extends ChangeNotifier {
 
   void setSort(DiscoverySortMode sort) => _mutate(query.copyWith(sort: sort));
 
+  void removeFilter(DiscoveryFilterKey key, Object? value) =>
+      _mutate(query.without(key, value));
+
   void clearFilters() => _mutate(query.clearFilters());
+
+  void resetToRecommendations() => _mutate(const MemoryDiscoveryQuery());
 }

@@ -9,7 +9,76 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get yearPairTitle => 'One place, different years';
+
+  @override
+  String yearPairLabel(int year) {
+    return '$year';
+  }
+
+  @override
+  String storyFactSamePlace(int first, int last, int years) {
+    return 'Your library includes images of this place from $years different years between $first and $last.';
+  }
+
+  @override
+  String storyFactAcrossYears(int first, int last, int years) {
+    return 'These images span $years different years, from $first to $last.';
+  }
+
+  @override
+  String storyFactOneDate(String date) {
+    return 'All dated images in this memory were taken on $date.';
+  }
+
+  @override
+  String storyFactDateRange(String first, String last) {
+    return 'The earliest image with a date is from $first, and the latest is from $last.';
+  }
+
+  @override
   String get appTitle => 'LifeMovie';
+
+  @override
+  String get storyLibraryTitle => 'My memories';
+
+  @override
+  String get storyLibrarySaved => 'Saved';
+
+  @override
+  String get storyLibraryHidden => 'Hidden';
+
+  @override
+  String get storyLibrarySave => 'Save this memory';
+
+  @override
+  String get storyLibraryUnsave => 'Remove from saved';
+
+  @override
+  String get storyLibraryHide => 'Hide this memory';
+
+  @override
+  String get storyLibraryRestore => 'Show again';
+
+  @override
+  String get storyLibraryWriteFailed =>
+      'Couldn\'t update this memory. Please try again.';
+
+  @override
+  String get storyLibraryUndo => 'Undo';
+
+  @override
+  String get storyLibraryHiddenNotice => 'Memory hidden';
+
+  @override
+  String get storyLibraryEmptySaved => 'Memories you save will appear here.';
+
+  @override
+  String get storyLibraryEmptyHidden => 'There are no memories to restore.';
+
+  @override
+  String get discoveryLoadFailed =>
+      'Couldn’t load your memories. Please try again.';
 
   @override
   String get onboardingTitle => 'Rediscover the stories already in your photos';
@@ -225,6 +294,19 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get infoTypeLivePhoto => 'Live Photo';
+
+  @override
+  String get livePhotoUnavailable =>
+      'Live Photo unavailable. Release and hold to try again.';
+
+  @override
+  String get livePhotoHold => 'Hold to play Live Photo';
+
+  @override
+  String get livePhotoPlay => 'Play Live Photo';
+
+  @override
+  String get livePhotoStop => 'Stop Live Photo';
 
   @override
   String get editorCancel => 'Cancel';
