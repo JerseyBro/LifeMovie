@@ -70,8 +70,18 @@ void main() {
       );
     });
 
-    test('downward and upward drags both count (system Photos behavior)', () {
-      expect(policy.shouldCompleteDismiss(distance: -140, velocity: 0), isTrue);
+    test('an upward drag opens information, a reversal cancels dismissal', () {
+      expect(
+        policy.shouldCompleteDismiss(distance: -140, velocity: 0),
+        isFalse,
+      );
+      expect(policy.shouldOpenInfo(distance: -140, velocity: 0), isTrue);
+      expect(policy.shouldOpenInfo(distance: -40, velocity: -800), isTrue);
+      expect(
+        policy.shouldCompleteDismiss(distance: 140, velocity: -900),
+        isFalse,
+      );
+      expect(policy.shouldOpenInfo(distance: -140, velocity: 900), isFalse);
     });
   });
 

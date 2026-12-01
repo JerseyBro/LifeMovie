@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:media_library/media_library.dart';
 import 'package:memory_app/l10n/app_localizations.dart';
 import 'package:memory_app/presentation/memory_candidate_copy_mapper.dart';
+import 'package:memory_app/widgets/memory_card.dart';
 import 'package:memory_domain/memory_domain.dart';
 import 'package:memory_engine/memory_engine.dart';
 
@@ -23,8 +24,11 @@ class MemoryLabPage extends StatefulWidget {
     required this.onRescan,
     required this.onSaveEvaluation,
     this.evaluationStore,
+    this.session,
   });
 
+  final ({List<int> visibleRanks, int distinctOpens, int? firstCardMs})?
+  session;
   final MediaIndexStats? stats;
   final List<MemoryCandidate> rawCandidates;
   final List<MemoryCandidate> rankedCandidates;
@@ -79,6 +83,16 @@ class _MemoryLabPageState extends State<MemoryLabPage> {
       body: ListView(
         padding: const EdgeInsets.all(AppSpacing.medium),
         children: [
+          if (widget.session case final session?) ...[
+            Text('本次打开', style: Theme.of(context).textTheme.titleLarge),
+            Text(
+              '前十名已看到的名次：${session.visibleRanks.isEmpty ? '无' : session.visibleRanks.join('、')}',
+            ),
+            Text('打开过的不同故事：${session.distinctOpens}'),
+            if (session.firstCardMs != null)
+              Text('首张卡片进入可视区域：${session.firstCardMs} ms'),
+            const Divider(),
+          ],
           Text('Index', style: Theme.of(context).textTheme.titleLarge),
           Text(
             s == null
@@ -233,15 +247,11 @@ class _MemoryLabPageState extends State<MemoryLabPage> {
                 ),
               ],
             ),
-            Wrap(
-              spacing: AppSpacing.small,
-              children: [
-                _feedback(candidate, '有意义'),
-                _feedback(candidate, '有惊喜'),
-                _feedback(candidate, '一般'),
-                _feedback(candidate, '不准确'),
-                _feedback(candidate, '不希望看到'),
-              ],
+            FirstWowFeedbackBar(
+              onFeedback: (labels) async {
+                await widget.onSaveEvaluation(candidate, labels);
+                if (mounted) setState(_refreshEvaluations);
+              },
             ),
             ExpansionTile(
               title: const Text('Score Breakdown / Reasons'),
@@ -263,15 +273,6 @@ class _MemoryLabPageState extends State<MemoryLabPage> {
       ),
     );
   }
-
-  Widget _feedback(MemoryCandidate candidate, String label) => TextButton(
-    onPressed: () async {
-      await widget.onSaveEvaluation(candidate, [label]);
-      _refreshEvaluations();
-      if (mounted) setState(() {});
-    },
-    child: Text(label),
-  );
 
   /// Internal First WOW hypothesis readout. Local labels only, no ranking use.
   Widget _wowMetrics() {
@@ -311,7 +312,7 @@ class _MemoryLabPageState extends State<MemoryLabPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'First WOW · internal ($total evaluated)',
+                  '本机已评价回忆（$total 条）',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 Text(
@@ -323,10 +324,7 @@ class _MemoryLabPageState extends State<MemoryLabPage> {
                   'Unwanted $unwanted (${rate(unwanted)}) · '
                   'Meh $meh (${rate(meh)})',
                 ),
-                const Text(
-                  'Hypothesis: meaningful Top5 >= 3, WOW >= 40%, '
-                  'wrong/unwanted < 20%.',
-                ),
+                const Text('此处按回忆条数汇总。Top 5 与按人数统计的指标见试用记录表。'),
               ],
             ),
           ),

@@ -83,20 +83,84 @@ class FirstWowFeedbackBar extends StatelessWidget {
   final Future<void> Function(List<String> labels) onFeedback;
 
   @override
-  Widget build(BuildContext context) => Wrap(
-    spacing: AppSpacing.xSmall,
-    runSpacing: AppSpacing.xSmall,
-    children: [
-      _button('👍 值得回看', '值得回看'),
-      _button('✨ 没想到', '没想到'),
-      _button('😐 一般', '一般'),
-      _button('❌ 不准确', '不准确'),
-      _button('🙈 不想看到', '不想看到'),
+  Widget build(BuildContext context) => OutlinedButton(
+    onPressed: () async {
+      final labels = await showDialog<List<String>>(
+        context: context,
+        builder: (_) => const _EvaluationDialog(),
+      );
+      if (labels != null) await onFeedback(labels);
+    },
+    child: const Text('记录本次评价'),
+  );
+}
+
+class _EvaluationDialog extends StatefulWidget {
+  const _EvaluationDialog();
+
+  @override
+  State<_EvaluationDialog> createState() => _EvaluationDialogState();
+}
+
+class _EvaluationDialogState extends State<_EvaluationDialog> {
+  static const ratings = ['值得回看', '没想到', '一般', '不准确', '不想看到'];
+  static const reasons = [
+    '人物不对',
+    '地点不对',
+    '时间不对',
+    '这些照片不是同一个故事',
+    '重复',
+    '太普通',
+    '太私人',
+    '表达不舒服',
+  ];
+  final selected = <String>{};
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('这段回忆给你的感受'),
+    scrollable: true,
+    content: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        chips(ratings),
+        const SizedBox(height: AppSpacing.medium),
+        const Text('原因（选填）'),
+        chips(reasons),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: selected.any(ratings.contains)
+            ? () => Navigator.pop(context, selected.toList())
+            : null,
+        child: const Text('保存评价'),
+      ),
     ],
   );
 
-  Widget _button(String text, String label) =>
-      OutlinedButton(onPressed: () => onFeedback([label]), child: Text(text));
+  Widget chips(List<String> labels) => Wrap(
+    spacing: AppSpacing.xSmall,
+    children: [
+      for (final label in labels)
+        FilterChip(
+          label: Text(label),
+          selected: selected.contains(label),
+          onSelected: (value) => setState(() {
+            if (value) {
+              selected.add(label);
+            } else {
+              selected.remove(label);
+            }
+          }),
+        ),
+    ],
+  );
 }
 
 class _Eyebrow {

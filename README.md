@@ -2,6 +2,14 @@
 
 AI Native personal memory video app foundation. The product direction is intentionally open: `Memory Discovery → Person Story → Memory Movie → Family Memory`.
 
+## 当前 iOS 试用版
+
+在「发现」打开一段回忆，可以按年份回看照片，选择「留下这段」或「隐藏这段」。首页右上角的「我的回忆」可以找回已保存的故事，也可以恢复显示已隐藏的故事。搜索支持年份、故事类型、可见标题和已显示的城市名。
+
+已有照片权限时，应用会核对当前可访问的媒体，再恢复本地故事。相册范围改变后，会根据新的授权范围重新整理。整段回忆的保存与隐藏保存在本机。
+
+开发优先级、阶段准入条件和实机操作分别见[全产品迭代路线图](docs/product/APP_ITERATION_ROADMAP.md)、[全 App 验收标准](docs/product/APP_ACCEPTANCE.md)和[试用手册](docs/research/MEMORY_EVALUATION_PLAN.md)。
+
 ## Sprint 0 status
 
 This repository contains a Local First, Privacy First Flutter foundation. The demo uses mock metadata by default so it runs without a photo library. On iOS, `PhotoKitMediaRepository` and a native `MethodChannel` cover permission states and paginated metadata reads; thumbnail and date-range native calls remain explicit follow-up work.

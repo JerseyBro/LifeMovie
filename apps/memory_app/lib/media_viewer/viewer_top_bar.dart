@@ -18,30 +18,35 @@ class ViewerTopBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       color: Colors.black.withValues(alpha: .35),
-      height: 88,
-      padding: const EdgeInsets.only(top: 28),
-      child: Stack(
-        children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: IconButton(
-              icon: const Icon(Icons.close, color: Colors.white, size: 26),
-              onPressed: onClose,
-            ),
-          ),
-          Align(
-            alignment: Alignment.center,
-            child: Text(
-              '${currentIndex + 1} / $total',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 15,
-                fontWeight: FontWeight.w500,
-                fontFeatures: [FontFeature.tabularFigures()],
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: 48,
+          child: Stack(
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: IconButton(
+                  tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+                  icon: const Icon(Icons.close, color: Colors.white, size: 26),
+                  onPressed: onClose,
+                ),
               ),
-            ),
+              Align(
+                alignment: Alignment.center,
+                child: Text(
+                  '${currentIndex + 1} / $total',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

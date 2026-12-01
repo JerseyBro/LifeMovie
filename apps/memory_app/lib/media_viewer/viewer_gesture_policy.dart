@@ -61,14 +61,19 @@ class ViewerGesturePolicy {
   ViewerGestureOwner resolveMultiFinger({bool zoomed = false}) =>
       ViewerGestureOwner.zoom;
 
-  /// Dismiss completes when the user dragged far enough or flicked fast
-  /// enough (ADR: distance threshold OR velocity threshold).
+  /// Positive displacement is toward the bottom of the screen. A deliberate
+  /// reverse flick cancels a long drag even after it crossed the threshold.
   bool shouldCompleteDismiss({
     required double distance,
     required double velocity,
   }) =>
-      distance.abs() >= dismissDistanceThreshold ||
-      velocity.abs() >= dismissVelocityThreshold;
+      distance > 0 &&
+      velocity > -dismissVelocityThreshold &&
+      (distance >= dismissDistanceThreshold ||
+          velocity >= dismissVelocityThreshold);
+
+  bool shouldOpenInfo({required double distance, required double velocity}) =>
+      shouldCompleteDismiss(distance: -distance, velocity: -velocity);
 
   double clampZoom(double scale) => scale.clamp(1.0, maxZoom);
 

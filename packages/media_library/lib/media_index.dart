@@ -162,6 +162,22 @@ class PersistentMediaIndex {
 
   Future<void> close() => _database.close();
 
+  /// Reuse a completed index only after verifying its contents against the
+  /// current grant. Interrupted scans must still complete reconciliation.
+  Future<List<MediaAsset>?> restoreVerifiedAssets(
+    MediaRepository repository, {
+    ScanCancellationToken? cancellationToken,
+  }) async {
+    if (await scanStatus() != 'completed') return null;
+    final cached = await allAssetsPaged();
+    final matches = await matchesAccessibleSnapshot(
+      repository,
+      cached,
+      cancelled: () => cancellationToken?.isCancelled ?? false,
+    );
+    return matches ? cached : null;
+  }
+
   Future<List<MediaAsset>> allAssets({int? limit = 500, int offset = 0}) async {
     await initialize();
     if (limit == null) {

@@ -9,7 +9,74 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get yearPairTitle => '同一个地方，不同年份';
+
+  @override
+  String yearPairLabel(int year) {
+    return '$year 年';
+  }
+
+  @override
+  String storyFactSamePlace(int first, int last, int years) {
+    return '从 $first 年到 $last 年，相册里有 $years 个年份拍下了这个地方。';
+  }
+
+  @override
+  String storyFactAcrossYears(int first, int last, int years) {
+    return '这些影像最早拍于 $first 年，最近拍于 $last 年，中间共记录了 $years 个年份。';
+  }
+
+  @override
+  String storyFactOneDate(String date) {
+    return '这段记忆里有拍摄日期的影像，都拍于 $date。';
+  }
+
+  @override
+  String storyFactDateRange(String first, String last) {
+    return '这段记忆里最早的拍摄日期是 $first，最近的是 $last。';
+  }
+
+  @override
   String get appTitle => 'LifeMovie';
+
+  @override
+  String get storyLibraryTitle => '我的回忆';
+
+  @override
+  String get storyLibrarySaved => '已保存';
+
+  @override
+  String get storyLibraryHidden => '已隐藏';
+
+  @override
+  String get storyLibrarySave => '留下这段';
+
+  @override
+  String get storyLibraryUnsave => '取消保存';
+
+  @override
+  String get storyLibraryHide => '隐藏这段';
+
+  @override
+  String get storyLibraryRestore => '恢复显示';
+
+  @override
+  String get storyLibraryWriteFailed => '未能更新这段回忆，请重试。';
+
+  @override
+  String get storyLibraryUndo => '撤销';
+
+  @override
+  String get storyLibraryHiddenNotice => '这段回忆已隐藏';
+
+  @override
+  String get storyLibraryEmptySaved => '保存一段回忆后，可以在这里找到它。';
+
+  @override
+  String get storyLibraryEmptyHidden => '当前没有可恢复的回忆。';
+
+  @override
+  String get discoveryLoadFailed => '暂时无法读取回忆，请重试。';
 
   @override
   String get onboardingTitle => '发现相册里那些你已经忘记的故事';
@@ -217,6 +284,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get infoTypeLivePhoto => 'Live Photo';
+
+  @override
+  String get livePhotoUnavailable => '暂时无法播放实况，松开后可再试';
+
+  @override
+  String get livePhotoHold => '按住播放实况';
+
+  @override
+  String get livePhotoPlay => '播放实况';
+
+  @override
+  String get livePhotoStop => '停止播放实况';
 
   @override
   String get editorCancel => '取消';

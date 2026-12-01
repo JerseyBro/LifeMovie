@@ -1,13 +1,17 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart' hide DateTimeRange;
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_library/media_library.dart';
 import 'package:memory_app/l10n/app_localizations.dart';
 import 'package:memory_app/media_editor/edit_recipe_store.dart';
 import 'package:memory_app/media_editor/edit_render.dart';
 import 'package:memory_app/media_editor/media_editor_page.dart';
+import 'package:memory_app/media_editor/edited_photo.dart';
+import 'package:memory_app/media_viewer/media_viewer_page.dart';
 import 'package:memory_domain/memory_domain.dart';
 
 void main() {
@@ -133,6 +137,20 @@ void main() {
       expect(await fresh.load('asset-1'), isNull);
     });
 
+    test(
+      'concurrent viewer and editor reads both wait for the saved recipe',
+      () async {
+        const recipe = EditRecipe(straightenDegrees: 5);
+        await store.save('asset-1', recipe);
+        final reopened = EditRecipeStore(file);
+        final reads = await Future.wait([
+          reopened.load('asset-1'),
+          reopened.load('asset-1'),
+        ]);
+        expect(reads.map((value) => value?.straightenDegrees), [5.0, 5.0]);
+      },
+    );
+
     test('remove clears recipe', () async {
       await store.save('asset-1', const EditRecipe(filter: EditFilter.cool));
       await store.remove('asset-1');
@@ -147,6 +165,142 @@ void main() {
   });
 
   group('editor widget', () {
+    testWidgets('legacy off-centre crop takes pixels from the rotated photo', (
+      tester,
+    ) async {
+      final boundary = GlobalKey();
+      final recipe = EditRecipe.fromJson({
+        'rotationQuarterTurns': 1,
+        'straightenDegrees': 6,
+        'crop': {'left': .1, 'top': .6, 'width': .8, 'height': .3},
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: boundary,
+              child: SizedBox(
+                width: 160,
+                height: 120,
+                child: EditedPhoto(
+                  asset: const MediaAsset(
+                    id: 'synthetic',
+                    width: 200,
+                    height: 100,
+                    type: MediaType.image,
+                  ),
+                  recipe: recipe,
+                  child: const Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: ColoredBox(color: Color(0xFFFF0000))),
+                      Expanded(child: ColoredBox(color: Color(0xFF0000FF))),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final pixels = await tester.runAsync(() async {
+        final render =
+            boundary.currentContext!.findRenderObject()
+                as RenderRepaintBoundary;
+        final image = await render.toImage();
+        try {
+          return await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        } finally {
+          image.dispose();
+        }
+      });
+      // The lower part of a clockwise-rotated photo was on its right (blue).
+      for (final (x, y) in [(15, 15), (80, 60), (145, 105)]) {
+        final offset = 4 * (y * 160 + x);
+        expect(pixels!.getUint32(offset), 0x0000FFFF);
+      }
+    });
+    testWidgets(
+      'saving a rotated, straightened crop survives reopening the viewer',
+      (tester) async {
+        final repo = _StubMediaRepository();
+        final store = EditRecipeStore.inMemory();
+        final asset = _asset('crop-test');
+        final original = await repo.loadPreview(asset.id);
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => MediaViewerPage(
+                        repository: repo,
+                        editStore: store,
+                        assets: [asset],
+                        initialIndex: 0,
+                      ),
+                    ),
+                  ),
+                  child: const Text('查看'),
+                ),
+              ),
+            ),
+          ),
+        );
+        Future<void> tap(Finder finder) async {
+          await tester.tap(finder);
+          await tester.pumpAndSettle();
+        }
+
+        void checkComposition(EditRecipe expected) {
+          final frames = tester.widgetList<EditedPhoto>(
+            find.byType(EditedPhoto),
+          );
+          expect(frames, isNotEmpty);
+          for (final frame in frames) {
+            expect(frame.recipe.toJson(), expected.toJson());
+          }
+          for (final box in tester.renderObjectList<RenderFittedBox>(
+            find.descendant(
+              of: find.byType(EditedPhoto),
+              matching: find.byType(FittedBox),
+            ),
+          )) {
+            expect(box.child!.size.aspectRatio, closeTo(1, 0.001));
+          }
+        }
+
+        await tap(find.text('查看'));
+        await tap(find.byIcon(Icons.tune));
+        await tap(find.text('裁剪'));
+        await tap(find.byTooltip('向右旋转'));
+        await tap(find.text('方形'));
+        await tester.drag(find.byType(Slider), const Offset(45, 0));
+        await tester.pump();
+        final edited = tester
+            .widget<EditedPhoto>(find.byType(EditedPhoto))
+            .recipe;
+        expect(edited.rotationQuarterTurns, 1);
+        expect(edited.straightenDegrees, isNonZero);
+        expect(edited.crop!.height, closeTo(.75, .001));
+        checkComposition(edited);
+        await tap(find.text('完成'));
+        expect((await store.load(asset.id))!.toJson(), edited.toJson());
+        checkComposition(edited);
+        Navigator.of(tester.element(find.byType(MediaViewerPage))).pop();
+        await tester.pumpAndSettle();
+        await tap(find.text('查看'));
+        checkComposition(edited);
+        await tap(find.byIcon(Icons.tune));
+        checkComposition(edited);
+        await tap(find.text('取消'));
+        expect(await repo.loadPreview(asset.id), orderedEquals(original!));
+      },
+    );
     testWidgets('done persists the recipe, cancel leaves store untouched', (
       tester,
     ) async {

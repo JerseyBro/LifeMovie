@@ -5,10 +5,90 @@ import Photos
 import PhotosUI
 import UIKit
 
+/// The iOS 14 PhotosUI method can present asynchronously and has no dismissal callback.
+/// UIKit may dismiss the sheet interactively or programmatically. Observe both through
+/// the presenter's modal state without replacing PhotosUI's presentation delegate.
+@MainActor
+func waitForLegacyPickerDismissal(
+  presentationDeadline: DispatchTime = .now() + 5,
+  isPresented: @escaping () -> Bool,
+  completion: @escaping (Bool) -> Void
+) {
+  var didPresent = false
+  func checkPresentation() {
+    if isPresented() {
+      didPresent = true
+    } else if didPresent {
+      completion(true)
+      return
+    } else if DispatchTime.now() >= presentationDeadline {
+      completion(false)
+      return
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { checkPresentation() }
+  }
+  checkPresentation()
+}
+
+/// PhotoKit can deliver multiple callbacks, on arbitrary queues. Tickets keep
+/// cancellation and delivery tied to the original invocation even if an ID is reused.
+@MainActor
+final class PhotoImageRequests {
+  final class Ticket {
+    fileprivate let key: String?
+    fileprivate var result: FlutterResult?
+    fileprivate var receivedFinal = false
+    var nativeID: PHImageRequestID?
+    var encoding: DispatchWorkItem?
+
+    fileprivate init(key: String?, result: @escaping FlutterResult) {
+      self.key = key
+      self.result = result
+    }
+  }
+
+  private let cancelNative: (PHImageRequestID) -> Void
+  private var named: [String: Ticket] = [:]
+
+  init(cancelNative: @escaping (PHImageRequestID) -> Void) {
+    self.cancelNative = cancelNative
+  }
+
+  func begin(_ key: String?, result: @escaping FlutterResult) -> Ticket {
+    cancel(key)
+    let ticket = Ticket(key: key, result: result)
+    if let key { named[key] = ticket }
+    return ticket
+  }
+
+  func claimFinal(_ ticket: Ticket) -> Bool {
+    guard ticket.result != nil, !ticket.receivedFinal else { return false }
+    ticket.receivedFinal = true
+    return true
+  }
+
+  func finish(_ ticket: Ticket, with value: Any?) {
+    guard let result = ticket.result else { return }
+    ticket.result = nil
+    ticket.encoding = nil
+    if let key = ticket.key, named[key] === ticket { named.removeValue(forKey: key) }
+    result(value)
+  }
+
+  func cancel(_ key: String?) {
+    guard let key, let ticket = named[key] else { return }
+    ticket.encoding?.cancel()
+    if let nativeID = ticket.nativeID { cancelNative(nativeID) }
+    finish(ticket, with: nil)
+  }
+}
+
 @main
 @objc class AppDelegate: FlutterAppDelegate {
   private let imageManager = PHCachingImageManager()
-  private var thumbnailRequests: [String: PHImageRequestID] = [:]
+  private lazy var photoRequests = PhotoImageRequests(cancelNative: imageManager.cancelImageRequest)
+  private let imageEncodingQueue = DispatchQueue(label: "com.lifemovie.image-encoding", qos: .userInitiated)
+
   private let formatter = ISO8601DateFormatter()
   private let geocoder = CLGeocoder()
   private var placeLabelCache: [String: String] = [:]
@@ -18,6 +98,8 @@ import UIKit
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     GeneratedPluginRegistrant.register(with: self)
+    registrar(forPlugin: "LifeMovieLivePhotoPlayback")?.register(
+      LivePhotoPlaybackFactory(), withId: "com.lifemovie/live_photo")
     let controller = window?.rootViewController as! FlutterViewController
     let channel = FlutterMethodChannel(name: "com.lifemovie/media_library", binaryMessenger: controller.binaryMessenger)
     channel.setMethodCallHandler { call, result in
@@ -39,19 +121,10 @@ import UIKit
         self.loadPreview(id: args?["id"] as? String, maxPixelSize: args?["maxPixelSize"] as? Int, requestId: args?["requestId"] as? String, result: result)
       case "cancelThumbnailRequest":
         let args = call.arguments as? [String: Any]
-        self.cancelThumbnailRequest(requestId: args?["requestId"] as? String)
+        self.photoRequests.cancel(args?["requestId"] as? String)
         result(nil)
       case "presentLimitedLibraryPicker":
-        if #available(iOS 15, *) {
-          PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: controller) { _ in
-            DispatchQueue.main.async { result(self.photoPermissionStatus()) }
-          }
-        } else if #available(iOS 14, *) {
-          PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: controller)
-          result(self.photoPermissionStatus())
-        } else {
-          result(self.photoPermissionStatus())
-        }
+        self.presentLimitedLibraryPicker(from: controller, result: result)
       case "setFavorite":
         let args = call.arguments as? [String: Any]
         self.setFavorite(id: args?["id"] as? String, favorite: args?["favorite"] as? Bool ?? false, result: result)
@@ -80,6 +153,36 @@ import UIKit
     case .restricted: return "restricted"
     case .notDetermined: return "notDetermined"
     @unknown default: return "notDetermined"
+    }
+  }
+
+  private func presentLimitedLibraryPicker(from controller: UIViewController, result: @escaping FlutterResult) {
+    guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited else {
+      // PhotosUI does nothing (including not calling its completion) outside limited access.
+      result(photoPermissionStatus())
+      return
+    }
+    guard controller.viewIfLoaded?.window != nil, controller.presentedViewController == nil else {
+      result(FlutterError(code: "picker_unavailable", message: "Cannot present the photo picker", details: nil))
+      return
+    }
+    let library = PHPhotoLibrary.shared()
+    if #available(iOS 15, *) {
+      library.presentLimitedLibraryPicker(from: controller) { _ in
+        DispatchQueue.main.async { result(self.photoPermissionStatus()) }
+      }
+    } else {
+      library.presentLimitedLibraryPicker(from: controller)
+      // A library-change notification alone misses Cancel and unchanged selections.
+      waitForLegacyPickerDismissal(isPresented: {
+        controller.presentedViewController != nil || controller.transitionCoordinator != nil
+      }) { dismissed in
+        if dismissed {
+          result(self.photoPermissionStatus())
+        } else {
+          result(FlutterError(code: "picker_unavailable", message: "Photo picker did not appear", details: nil))
+        }
+      }
     }
   }
 
@@ -121,126 +224,59 @@ import UIKit
   }
 
   private func loadThumbnail(id: String?, size: Int, requestId: String?, result: @escaping FlutterResult) {
-    guard let id else {
-      result(FlutterError(code: "missing_asset_id", message: "Missing asset id", details: nil))
-      return
-    }
-    let assets = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil)
-    guard let asset = assets.firstObject else {
-      result(nil)
-      return
-    }
-
-    let options = PHImageRequestOptions()
-    options.deliveryMode = .opportunistic
-    options.resizeMode = .fast
-    options.isNetworkAccessAllowed = true
-    options.isSynchronous = false
-
-    let targetSize = CGSize(width: max(size, 1), height: max(size, 1))
-    let request = imageManager.requestImage(for: asset, targetSize: targetSize, contentMode: .aspectFill, options: options) { image, info in
-      let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-      let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
-      let error = info?[PHImageErrorKey] as? NSError
-
-      // Terminal states: cancelled, error, or final (non-degraded) result
-      let isTerminal = cancelled || error != nil || !degraded
-
-      if cancelled || error != nil {
-        if let requestId {
-          self.thumbnailRequests.removeValue(forKey: requestId)
-        }
-        if cancelled {
-          result(nil)
-        } else if let error = error {
-          result(FlutterError(code: "phasset_error", message: error.localizedDescription, details: nil))
-        }
-        return
-      }
-
-      if degraded {
-        // Intermediate degraded callback - wait for final
-        return
-      }
-
-      // Final high-quality callback
-      if let requestId {
-        self.thumbnailRequests.removeValue(forKey: requestId)
-      }
-      if asset.localIdentifier != id {
-        result(nil)
-        return
-      }
-      guard let data = image?.jpegData(compressionQuality: 0.72) else {
-        result(nil)
-        return
-      }
-      result(FlutterStandardTypedData(bytes: data))
-    }
-    if let requestId {
-      thumbnailRequests[requestId] = request
-    }
+    loadImage(id: id, size: size, thumbnail: true, requestId: requestId, result: result)
   }
 
   private func loadPreview(id: String?, maxPixelSize: Int?, requestId: String?, result: @escaping FlutterResult) {
-    guard let id else {
-      result(FlutterError(code: "missing_asset_id", message: "Missing asset id", details: nil))
-      return
-    }
-    let assets = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil)
-    guard let asset = assets.firstObject else {
-      result(nil)
-      return
-    }
-
-    let options = PHImageRequestOptions()
-    options.deliveryMode = .highQualityFormat
-    options.resizeMode = .exact
-    options.isNetworkAccessAllowed = true
-    options.isSynchronous = false
-
-    let screenScale = UIScreen.main.scale
-    let maxSize = maxPixelSize ?? Int(UIScreen.main.bounds.width * screenScale)
-    let targetSize = CGSize(width: maxSize, height: maxSize)
-    let request = imageManager.requestImage(for: asset, targetSize: targetSize, contentMode: .aspectFit, options: options) { image, info in
-      let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-      let error = info?[PHImageErrorKey] as? NSError
-
-      if cancelled || error != nil {
-        if let requestId {
-          self.thumbnailRequests.removeValue(forKey: requestId)
-        }
-        if cancelled {
-          result(nil)
-        } else if let error = error {
-          result(FlutterError(code: "phasset_error", message: error.localizedDescription, details: nil))
-        }
-        return
-      }
-
-      if let requestId {
-        self.thumbnailRequests.removeValue(forKey: requestId)
-      }
-      if asset.localIdentifier != id {
-        result(nil)
-        return
-      }
-      guard let data = image?.jpegData(compressionQuality: 0.85) else {
-        result(nil)
-        return
-      }
-      result(FlutterStandardTypedData(bytes: data))
-    }
-    if let requestId {
-      thumbnailRequests[requestId] = request
-    }
+    let size = maxPixelSize ?? Int(UIScreen.main.bounds.width * UIScreen.main.scale)
+    loadImage(id: id, size: size, thumbnail: false, requestId: requestId, result: result)
   }
 
-  private func cancelThumbnailRequest(requestId: String?) {
-    guard let requestId, let request = thumbnailRequests.removeValue(forKey: requestId) else {
+  private func loadImage(id: String?, size: Int, thumbnail: Bool, requestId: String?, result: @escaping FlutterResult) {
+    let ticket = photoRequests.begin(requestId, result: result)
+    guard let id else {
+      photoRequests.finish(ticket, with: FlutterError(code: "missing_asset_id", message: "Missing asset id", details: nil))
       return
     }
-    imageManager.cancelImageRequest(request)
+    guard let asset = fetchAsset(id: id), asset.localIdentifier == id else {
+      photoRequests.finish(ticket, with: nil)
+      return
+    }
+    let options = PHImageRequestOptions()
+    options.deliveryMode = thumbnail ? .opportunistic : .highQualityFormat
+    options.resizeMode = thumbnail ? .fast : .exact
+    options.isNetworkAccessAllowed = true
+    options.isSynchronous = false
+    let target = CGSize(width: max(1, size), height: max(1, size))
+    let compression: CGFloat = thumbnail ? 0.72 : 0.85
+    ticket.nativeID = imageManager.requestImage(for: asset, targetSize: target,
+        contentMode: thumbnail ? .aspectFill : .aspectFit, options: options) { image, info in
+      let cancelled = info?[PHImageCancelledKey] as? Bool ?? false
+      let error = info?[PHImageErrorKey] as? NSError
+      let degraded = info?[PHImageResultIsDegradedKey] as? Bool ?? false
+      guard cancelled || error != nil || !degraded else { return }
+      // Always enqueue. Photos may callback synchronously before requestImage
+      // returns its cancellation handle, including for an already cached photo.
+      DispatchQueue.main.async {
+        guard self.photoRequests.claimFinal(ticket) else { return }
+        if cancelled {
+          self.photoRequests.finish(ticket, with: nil)
+        } else if let error {
+          self.photoRequests.finish(ticket, with: FlutterError(code: "phasset_error", message: error.localizedDescription, details: nil))
+        } else if let image {
+          let encode = DispatchWorkItem {
+            let bytes = image.jpegData(compressionQuality: compression)
+            DispatchQueue.main.async {
+              self.photoRequests.finish(ticket, with: bytes.map { FlutterStandardTypedData(bytes: $0) })
+            }
+          }
+          ticket.encoding = encode
+          self.imageEncodingQueue.async(execute: encode)
+        } else {
+          self.photoRequests.finish(ticket, with: nil)
+        }
+      }
+    }
   }
 
   private func fetchAsset(id: String?) -> PHAsset? {

@@ -17,11 +17,20 @@ class EditRecipeStore {
   final File? file;
   final bool _inMemory;
   final Map<String, EditRecipe> _cache = {};
-  bool _loaded = false;
+  Future<void>? _initialRead;
 
-  Future<void> _ensureLoaded() async {
-    if (_loaded || _inMemory) return;
-    _loaded = true;
+  Future<void> _ensureLoaded() {
+    if (_inMemory) return Future.value();
+    return _initialRead ??= _readFile().catchError((
+      Object error,
+      StackTrace stack,
+    ) {
+      _initialRead = null;
+      Error.throwWithStackTrace(error, stack);
+    });
+  }
+
+  Future<void> _readFile() async {
     final f = file;
     if (f == null || !await f.exists()) return;
     try {

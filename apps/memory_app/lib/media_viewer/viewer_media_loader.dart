@@ -34,6 +34,7 @@ class ViewerMediaLoader extends ChangeNotifier {
   final Map<int, String> _previewRequests = {};
   final Map<int, String> _thumbRequests = {};
   final Set<int> _previewFailed = {};
+  static int _nextRequest = 0;
 
   Uint8List? thumbFor(int index) => _thumbs[index];
   Uint8List? previewFor(int index) => _previews[index];
@@ -44,111 +45,78 @@ class ViewerMediaLoader extends ChangeNotifier {
   /// Makes [index] the focus: guarantees thumb + preview for the window and
   /// cancels/evicts everything outside it. Called on open and page change.
   void focus(int index) {
-    final window = {
-      for (var i = index - 1; i <= index + 1; i++)
+    final window = [
+      for (final i in [index, index - 1, index + 1])
         if (i >= 0 && i < assets.length) i,
-    };
+    ];
+    _cancelOutside(_previewRequests, window);
+    _cancelOutside(_thumbRequests, window);
+    _previewFailed.retainAll(window);
     for (final i in window) {
-      _ensureThumb(i);
-      _ensurePreview(i);
+      final type = assets[i].type;
+      if (type != MediaType.image && type != MediaType.livePhoto) continue;
+      _load(i, preview: false);
+      _load(i, preview: true);
     }
-    for (final i in {..._previewRequests.keys}) {
-      if (!window.contains(i)) _cancelPreview(i);
-    }
-    for (final i in {..._thumbRequests.keys}) {
-      if (!window.contains(i)) _cancelThumb(i);
-    }
-    _evictTo(_previews, previewMaxEntries, window);
-    _evictTo(_thumbs, thumbMaxEntries, window);
   }
 
   Future<Uint8List?> retryPreview(int index) {
     _previewFailed.remove(index);
-    _previews.remove(index);
-    return _ensurePreview(index);
+    return _load(index, preview: true);
   }
 
-  Future<Uint8List?> _ensurePreview(int index) {
-    if (_previews.containsKey(index) || _previewRequests.containsKey(index)) {
-      return Future.value(_previews[index]);
+  Future<Uint8List?> _load(int index, {required bool preview}) async {
+    final cache = preview ? _previews : _thumbs;
+    final pending = preview ? _previewRequests : _thumbRequests;
+    final cached = cache.remove(index);
+    if (cached != null) {
+      cache[index] = cached;
+      return cached;
     }
-    final asset = assets[index];
-    final requestId = 'viewer-preview-${asset.id}-$index';
-    _previewRequests[index] = requestId;
-    return repository
-        .loadPreview(
-          asset.id,
-          maxPixelSize: previewPixelSize,
-          requestId: requestId,
-        )
-        .then((bytes) {
-          _previewRequests.remove(index);
-          if (bytes == null || bytes.isEmpty) {
-            _previewFailed.add(index);
-            notifyListeners();
-            return null;
-          }
-          _previews[index] = bytes;
-          _evictTo(_previews, previewMaxEntries, null);
-          notifyListeners();
-          return bytes;
-        })
-        .catchError((Object error) {
-          _previewRequests.remove(index);
-          _previewFailed.add(index);
-          notifyListeners();
-          return null;
-        });
-  }
-
-  Future<Uint8List?> _ensureThumb(int index) {
-    if (_thumbs.containsKey(index) || _thumbRequests.containsKey(index)) {
-      return Future.value(_thumbs[index]);
+    if (pending.containsKey(index) ||
+        (preview && _previewFailed.contains(index))) {
+      return null;
     }
-    final asset = assets[index];
-    final requestId = 'viewer-thumb-${asset.id}-$index';
-    _thumbRequests[index] = requestId;
-    return repository
-        .loadThumbnail(asset.id, size: thumbPixelSize, requestId: requestId)
-        .then((bytes) {
-          _thumbRequests.remove(index);
-          if (bytes == null || bytes.isEmpty) {
-            notifyListeners();
-            return null;
-          }
-          _thumbs[index] = bytes;
-          _evictTo(_thumbs, thumbMaxEntries, null);
-          notifyListeners();
-          return bytes;
-        })
-        .catchError((Object error) {
-          _thumbRequests.remove(index);
-          notifyListeners();
-          return null;
-        });
-  }
-
-  void _cancelPreview(int index) {
-    final requestId = _previewRequests.remove(index);
-    if (requestId != null) {
-      repository.cancelThumbnailRequest(requestId);
+    final id = 'viewer-${preview ? 'preview' : 'thumb'}-${++_nextRequest}';
+    pending[index] = id;
+    Uint8List? bytes;
+    try {
+      final assetId = assets[index].id;
+      bytes = preview
+          ? await repository.loadPreview(
+              assetId,
+              maxPixelSize: previewPixelSize,
+              requestId: id,
+            )
+          : await repository.loadThumbnail(
+              assetId,
+              size: thumbPixelSize,
+              requestId: id,
+            );
+    } on Object {
+      bytes = null;
     }
-    _previewFailed.remove(index);
-  }
-
-  void _cancelThumb(int index) {
-    final requestId = _thumbRequests.remove(index);
-    if (requestId != null) {
-      repository.cancelThumbnailRequest(requestId);
+    // PhotoKit can finish after cancellation, including after reopening the
+    // same photo or closing the route. Only its current request can publish.
+    if (pending[index] != id) return null;
+    pending.remove(index);
+    if (bytes != null && bytes.isNotEmpty) {
+      cache[index] = bytes;
+      if (cache.length > (preview ? previewMaxEntries : thumbMaxEntries)) {
+        cache.remove(cache.keys.first);
+      }
+    } else if (preview) {
+      _previewFailed.add(index);
     }
+    notifyListeners();
+    return bytes;
   }
 
-  void _evictTo(LinkedHashMap<int, Uint8List> cache, int max, Set<int>? keep) {
-    final keys = cache.keys.toList(growable: false);
-    for (final key in keys) {
-      if (cache.length <= max) break;
-      if (keep?.contains(key) ?? false) continue;
-      cache.remove(key);
+  void _cancelOutside(Map<int, String> requests, List<int> window) {
+    for (final index in requests.keys.toList()) {
+      if (window.contains(index)) continue;
+      final id = requests.remove(index)!;
+      repository.cancelThumbnailRequest(id);
     }
   }
 

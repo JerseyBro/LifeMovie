@@ -4,7 +4,9 @@ import 'package:flutter/material.dart' hide DateTimeRange;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_library/media_library.dart';
 import 'package:memory_app/discovery/discovery_controller.dart';
+import 'package:memory_app/discovery/place_label_resolver.dart';
 import 'package:memory_app/l10n/app_localizations.dart';
+import 'package:memory_app/search/search_page.dart';
 import 'package:memory_app/timeline/timeline_page.dart';
 import 'package:memory_domain/memory_domain.dart';
 
@@ -125,6 +127,134 @@ void main() {
     expect(find.text('2024'), findsOneWidget);
     expect(find.text('2023'), findsOneWidget);
   });
+
+  testWidgets('search uses displayed titles and the actual resolved places', (
+    tester,
+  ) async {
+    final repository = _CityRepository();
+    final resolver = PlaceLabelResolver(repository);
+    final controller = DiscoveryController();
+    final assets = List.generate(
+      6,
+      (i) => MediaAsset(
+        id: 'item-$i',
+        type: MediaType.image,
+        creationDate: DateTime(2024, 1, i + 1),
+        location: i < 3 ? const GeoPoint(0, 0) : const GeoPoint(10, 10),
+      ),
+    );
+    final candidates = [
+      for (int i = 0; i < 2; i++)
+        MemoryCandidate(
+          id: 'story-$i',
+          type: i == 0
+              ? MemoryCandidateType.samePlace
+              : MemoryCandidateType.travelStory,
+          period: DateTimeRange(DateTime(2024, 1), DateTime(2024, 2)),
+          mediaIds: ['item-${i * 3}'],
+          // Trip-local cluster IDs can overlap unrelated global places.
+          placeIds: const ['cluster-0'],
+        ),
+    ];
+    controller.update(
+      rankedCandidates: candidates,
+      feedCandidates: candidates,
+      assets: assets,
+    );
+    final places = controller.dimensions()!.places;
+    await resolver.labelFor(places.first);
+    await resolver.labelFor(places.last);
+    await tester.pumpWidget(
+      _wrap(
+        DiscoverySearchPage(
+          controller: controller,
+          repository: repository,
+          placeLabels: resolver,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), '2024 甲城');
+    await tester.pump();
+    expect(find.byType(ListTile), findsOneWidget);
+    expect(find.text('这里有一段值得回看的记忆。'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '值得回看');
+    await tester.pump();
+    expect(find.byType(ListTile), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '乙城');
+    await tester.pump();
+    expect(find.byType(ListTile), findsOneWidget);
+    expect(find.text('这里有一段值得回看的记忆。'), findsNothing);
+    expect(repository.cityLookups, 2);
+    controller.update(
+      rankedCandidates: candidates,
+      feedCandidates: candidates,
+      assets: assets,
+    );
+    await tester.pump();
+    expect(
+      find.byType(ListTile),
+      findsNothing,
+      reason: 'new permission snapshot cannot use old city labels',
+    );
+    await resolver.labelFor(controller.dimensions()!.places.last);
+    await tester.pump();
+    expect(find.byType(ListTile), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '');
+    controller.togglePlace(controller.dimensions()!.places.last.placeId);
+    await tester.pump();
+    expect(find.widgetWithText(InputChip, '乙城'), findsOneWidget);
+    expect(find.byType(ListTile), findsOneWidget);
+    expect(find.text('这里有一段值得回看的记忆。'), findsNothing);
+  });
+
+  testWidgets('deleting one search filter keeps the other filters and sort', (
+    tester,
+  ) async {
+    final controller = DiscoveryController()
+      ..update(
+        rankedCandidates: _candidates(),
+        feedCandidates: _candidates(),
+        assets: _assets(),
+      )
+      ..toggleYear(2024)
+      ..toggleFavorites()
+      ..setSort(DiscoverySortMode.oldest);
+    await tester.pumpWidget(
+      _wrap(
+        DiscoverySearchPage(
+          controller: controller,
+          repository: _CityRepository(),
+        ),
+      ),
+    );
+    await tester.pump();
+    final yearChip = tester.widget<InputChip>(
+      find.widgetWithText(InputChip, '2024'),
+    );
+    yearChip.onDeleted!();
+    await tester.pump();
+    expect(find.widgetWithText(InputChip, '2024'), findsNothing);
+    expect(controller.query.favoritesOnly, isTrue);
+    expect(controller.query.sort, DiscoverySortMode.oldest);
+  });
+}
+
+class _CityRepository extends _StubMediaRepository {
+  int cityLookups = 0;
+
+  @override
+  Future<String?> loadPlaceLabel(GeoPoint location) async {
+    cityLookups++;
+    return location.latitude == 0 ? '甲城' : '乙城';
+  }
+
+  @override
+  Future<Uint8List?> loadThumbnail(
+    String assetId, {
+    int size = 320,
+    String? requestId,
+  }) async => null;
 }
 
 Set<int> _candidateYears(MemoryCandidate candidate) => candidate.mediaIds

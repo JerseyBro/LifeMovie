@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
@@ -20,8 +21,14 @@ class ThumbnailBytesCache {
 
   static const int _maxEntries = 80;
   final LinkedHashMap<String, Uint8List> _cache = LinkedHashMap();
+  int _generation = 0;
 
   Uint8List? get(String assetId) => _cache[assetId];
+
+  void clear() {
+    _generation++;
+    _cache.clear();
+  }
 
   void put(String assetId, Uint8List bytes) {
     _cache.remove(assetId);
@@ -55,7 +62,9 @@ class MediaPreview extends StatefulWidget {
 }
 
 class _MediaPreviewState extends State<MediaPreview> {
+  static int _sequence = 0;
   String? _requestId;
+  int _generation = 0;
   Future<Uint8List?>? _image;
 
   @override
@@ -67,46 +76,64 @@ class _MediaPreviewState extends State<MediaPreview> {
   @override
   void didUpdateWidget(MediaPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.assetId != widget.assetId ||
+    if (!identical(oldWidget.repository, widget.repository) ||
+        oldWidget.assetId != widget.assetId ||
         oldWidget.size != widget.size ||
         oldWidget.usePreview != widget.usePreview) {
-      _cancelCurrent();
+      _cancelCurrent(oldWidget.repository);
       _load();
     }
   }
 
   void _load() {
     final assetId = widget.assetId;
+    final cache = ThumbnailBytesCache.instance;
+    final generation = _generation = cache._generation;
     if (assetId == null) {
       _requestId = null;
-      _image = Future.value();
+      _image = null;
       return;
     }
-    _requestId =
-        '$assetId-${widget.size}-${DateTime.now().microsecondsSinceEpoch}';
-    _image = widget.usePreview
+    final requestId = _requestId = 'media-preview-${++_sequence}';
+    final request = widget.usePreview
         ? widget.repository.loadPreview(
             assetId,
             maxPixelSize: widget.size,
-            requestId: _requestId,
+            requestId: requestId,
           )
         : widget.repository.loadThumbnail(
             assetId,
             size: widget.size,
-            requestId: _requestId,
+            requestId: requestId,
           );
+    _image = request.then((bytes) {
+      if (!mounted ||
+          _requestId != requestId ||
+          generation != cache._generation ||
+          bytes == null ||
+          bytes.isEmpty) {
+        return null;
+      }
+      cache.put(assetId, bytes);
+      return bytes;
+    });
   }
 
-  void _cancelCurrent() {
+  void _cancelCurrent(MediaRepository repository) {
     final requestId = _requestId;
+    _requestId = null;
     if (requestId != null) {
-      widget.repository.cancelThumbnailRequest(requestId);
+      // A cancelled native request can still finish. Its result is guarded
+      // above even if the original repository is no longer available.
+      unawaited(
+        repository.cancelThumbnailRequest(requestId).catchError((Object _) {}),
+      );
     }
   }
 
   @override
   void dispose() {
-    _cancelCurrent();
+    _cancelCurrent(widget.repository);
     super.dispose();
   }
 
@@ -114,24 +141,33 @@ class _MediaPreviewState extends State<MediaPreview> {
   Widget build(BuildContext context) => ClipRRect(
     borderRadius: BorderRadius.circular(widget.borderRadius),
     child: FutureBuilder<Uint8List?>(
+      key: ValueKey(_requestId),
       future: _image,
       builder: (context, snapshot) {
+        if (_generation != ThumbnailBytesCache.instance._generation) {
+          return const _PreviewPlaceholder();
+        }
+        if (snapshot.hasError) {
+          return Center(
+            child: IconButton(
+              tooltip: MaterialLocalizations.of(
+                context,
+              ).refreshIndicatorSemanticLabel,
+              icon: const Icon(Icons.refresh),
+              onPressed: () => setState(_load),
+            ),
+          );
+        }
         final bytes = snapshot.data;
         if (bytes == null) return const _PreviewPlaceholder();
-        if (assetId != null) {
-          ThumbnailBytesCache.instance.put(assetId!, bytes);
-        }
         return Image.memory(
           bytes,
           fit: widget.fit,
-          gaplessPlayback: true,
           filterQuality: FilterQuality.medium,
         );
       },
     ),
   );
-
-  String? get assetId => widget.assetId;
 }
 
 class MediaPreviewTile extends StatelessWidget {

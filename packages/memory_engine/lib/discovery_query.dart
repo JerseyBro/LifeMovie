@@ -11,14 +11,19 @@ class DiscoveryQueryEngine {
   List<MemoryCandidate> filter(
     MemoryDiscoveryQuery query,
     List<MemoryCandidate> candidates,
-    MemoryContext context,
-  ) {
+    MemoryContext context, {
+    Map<String, String>? placeIdByAsset,
+  }) {
     if (query.isDefault && query.sort == DiscoverySortMode.recommended) {
       return candidates;
     }
     return candidates
         .where(
-          (candidate) => query.matchesCandidate(candidate, context.assetsById),
+          (candidate) => query.matchesCandidate(
+            candidate,
+            context.assetsById,
+            placeIdByAsset: placeIdByAsset,
+          ),
         )
         .toList(growable: false);
   }
@@ -46,9 +51,15 @@ class DiscoveryQueryEngine {
   List<MemoryCandidate> apply(
     MemoryDiscoveryQuery query,
     List<MemoryCandidate> candidates,
-    MemoryContext context,
-  ) {
-    final filtered = filter(query, candidates, context);
+    MemoryContext context, {
+    Map<String, String>? placeIdByAsset,
+  }) {
+    final filtered = filter(
+      query,
+      candidates,
+      context,
+      placeIdByAsset: placeIdByAsset,
+    );
     if (query.sort == DiscoverySortMode.recommended) return filtered;
     return sort(query, filtered, context);
   }
@@ -72,11 +83,15 @@ class DiscoveryDimensionIndex {
     }
 
     final places = <DiscoveryPlaceSummary>[];
+    final placeIdByAsset = <String, String>{};
     for (final entry in groupAssetsByPlaceCluster(assets).entries) {
       final clusterAssets = entry.value;
       if (clusterAssets.length < minimumPlaceAssets) continue;
       final center = _centerOf(clusterAssets);
       if (center == null) continue;
+      for (final asset in clusterAssets) {
+        placeIdByAsset[asset.id] = entry.key;
+      }
       final locatedYears =
           clusterAssets
               .map((a) => a.creationDate?.year)
@@ -125,6 +140,7 @@ class DiscoveryDimensionIndex {
         years.entries.toList()..sort((a, b) => b.key.compareTo(a.key)),
       ),
       places: places,
+      placeIdByAsset: placeIdByAsset,
       people: people,
       trips: candidates
           .where((c) => c.type == MemoryCandidateType.travelStory)
@@ -199,6 +215,7 @@ class DiscoveryDimensionSummary {
   const DiscoveryDimensionSummary({
     required this.years,
     required this.places,
+    this.placeIdByAsset = const {},
     required this.people,
     required this.trips,
     required this.firstMemories,
@@ -211,6 +228,7 @@ class DiscoveryDimensionSummary {
   /// year -> asset count, newest first.
   final Map<int, int> years;
   final List<DiscoveryPlaceSummary> places;
+  final Map<String, String> placeIdByAsset;
   final List<DiscoveryPersonSummary> people;
   final List<MemoryCandidate> trips;
   final List<MemoryCandidate> firstMemories;
@@ -232,6 +250,8 @@ class DiscoveryDimensionSummary {
 /// Multiple tokens AND together.
 class DiscoverySearchService {
   const DiscoverySearchService();
+
+  static final _yearToken = RegExp(r'^([0-9]{4})年?$');
 
   static const _typeKeywords = <String, MemoryCandidateType>{
     '旅行': MemoryCandidateType.travelStory,
@@ -270,12 +290,20 @@ class DiscoverySearchService {
         .toList(growable: false);
     if (tokens.isEmpty) return candidates;
 
+    // Use the same accessible media dates as the year chips. A story's
+    // first and last dates can be separated by years without any photos.
+    final yearFilters = {
+      for (final token in tokens)
+        if (_yearToken.firstMatch(token) case final match?)
+          token: MemoryDiscoveryQuery(years: [int.parse(match[1]!)]),
+    };
     return candidates
         .where((candidate) {
           for (final token in tokens) {
-            final year = int.tryParse(token);
-            if (year != null && token.length == 4) {
-              if (!_matchesYear(candidate, context, year)) return false;
+            final year = yearFilters[token];
+            if (year != null) {
+              if (!year.matchesCandidate(candidate, context.assetsById))
+                return false;
               continue;
             }
             final type = _typeKeywords[token];
@@ -291,21 +319,6 @@ class DiscoverySearchService {
           return true;
         })
         .toList(growable: false);
-  }
-
-  bool _matchesYear(
-    MemoryCandidate candidate,
-    MemoryContext context,
-    int year,
-  ) {
-    final start = candidate.period.start.year;
-    final end = candidate.period.end.year;
-    if (year >= start && year <= end) return true;
-    for (final id in candidate.mediaIds) {
-      final assetYear = context.assetsById[id]?.creationDate?.year;
-      if (assetYear == year) return true;
-    }
-    return false;
   }
 
   bool _matchesPlainText(

@@ -5,10 +5,12 @@ import 'package:media_library/media_library.dart';
 import 'package:memory_app/discovery/discovery_controller.dart';
 import 'package:memory_app/discovery/discovery_sections.dart';
 import 'package:memory_app/discovery/place_label_resolver.dart';
+import 'package:memory_app/discovery/visible_recommendation.dart';
 import 'package:memory_app/l10n/app_localizations.dart';
 import 'package:memory_app/presentation/memory_candidate_copy_mapper.dart';
 import 'package:memory_app/widgets/media_preview.dart';
 import 'package:memory_app/widgets/memory_card.dart';
+import 'package:memory_app/widgets/story_year_pair.dart';
 import 'package:memory_domain/memory_domain.dart';
 import 'package:memory_engine/memory_engine.dart';
 
@@ -17,7 +19,7 @@ import 'package:memory_engine/memory_engine.dart';
 /// 第一屏只突出一个最值得看的 Memory（Hero），随后是按真实数据出现的
 /// Explore 维度（地点/人物/旅途/年份/初见/相聚/变化）与 Memory Cards。
 /// 禁止 score / rule / AI badge / 技术标签。
-class DiscoveryHome extends StatelessWidget {
+class DiscoveryHome extends StatefulWidget {
   const DiscoveryHome({
     super.key,
     required this.controller,
@@ -27,6 +29,8 @@ class DiscoveryHome extends StatelessWidget {
     required this.onOpenCandidate,
     required this.onRetryScan,
     required this.onFeedback,
+    this.active = true,
+    this.onImpression,
   });
 
   final DiscoveryController controller;
@@ -35,66 +39,119 @@ class DiscoveryHome extends StatelessWidget {
   final MediaIndexStats? stats;
   final ValueChanged<MemoryCandidate> onOpenCandidate;
   final VoidCallback onRetryScan;
+  final bool active;
+  final void Function(MemoryCandidate candidate, int rank)? onImpression;
   final Future<void> Function(MemoryCandidate candidate, List<String> labels)?
   onFeedback;
 
   @override
+  State<DiscoveryHome> createState() => _DiscoveryHomeState();
+}
+
+class _DiscoveryHomeState extends State<DiscoveryHome> {
+  final _seen = <String>{};
+
+  @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final controller = widget.controller;
+    final repository = widget.repository;
+    final onOpenCandidate = widget.onOpenCandidate;
+    final onRetryScan = widget.onRetryScan;
+    final onFeedback = widget.onFeedback;
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
         final dimensions = controller.dimensions();
-        final visible = controller.visibleCandidates();
-        final hero = controller.feedCandidates.isEmpty
-            ? null
-            : controller.feedCandidates.first;
+        final filtered = controller.hasActiveFilters;
+        final hero = filtered ? null : controller.feedCandidates.firstOrNull;
+        final visible = controller.visibleCandidates().where(
+          (c) => c.id != hero?.id,
+        );
+        final ranks = {
+          for (final (i, c) in controller.feedCandidates.indexed) c.id: i + 1,
+        };
+        Widget track(MemoryCandidate candidate, Widget child) {
+          final rank = ranks[candidate.id];
+          final onImpression = widget.onImpression;
+          if (filtered || rank == null || onImpression == null) return child;
+          return VisibleRecommendation(
+            key: ValueKey(candidate.id),
+            active: widget.active,
+            onVisible: () {
+              if (_seen.add(candidate.id)) onImpression(candidate, rank);
+            },
+            child: child,
+          );
+        }
+
+        Widget storyRow(String title, List<MemoryCandidate> items, int limit) {
+          final stories = items
+              .where((item) => item.id != hero?.id)
+              .take(limit);
+          if (stories.isEmpty) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.large),
+            child: ExploreRow(
+              title: title,
+              children: [
+                for (final candidate in stories)
+                  track(
+                    candidate,
+                    MemoryCandidateTile(
+                      repository: repository,
+                      candidate: candidate,
+                      onTap: () => onOpenCandidate(candidate),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        }
+
         return RefreshIndicator(
           onRefresh: () async => onRetryScan(),
           child: ListView(
+            key: ValueKey(filtered),
             padding: const EdgeInsets.all(AppSpacing.large),
             children: [
-              Text(
-                l10n.discoverForYou,
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
+              if (!filtered)
+                Text(
+                  l10n.discoverForYou,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
               const SizedBox(height: AppSpacing.xSmall),
               if (hero != null) ...[
-                _HeroMemory(
-                  repository: repository,
-                  candidate: hero,
-                  onTap: () => onOpenCandidate(hero),
+                track(
+                  hero,
+                  _HeroMemory(
+                    repository: repository,
+                    candidate: hero,
+                    yearPair: controller.heroYearPair,
+                    onTap: () => onOpenCandidate(hero),
+                  ),
                 ),
                 const SizedBox(height: AppSpacing.large),
-              ] else
+              ] else if (!filtered)
                 _EmptyDiscover(onRetry: onRetryScan),
-              if (dimensions != null && dimensions.recentDiscoveries.length > 1)
-                ExploreRow(
-                  title: l10n.sectionRecent,
-                  children: [
-                    for (final candidate in dimensions.recentDiscoveries.skip(
-                      1,
-                    ))
-                      MemoryCandidateTile(
-                        repository: repository,
-                        candidate: candidate,
-                        onTap: () => onOpenCandidate(candidate),
-                      ),
-                  ],
-                ),
-              if (dimensions != null && dimensions.places.isNotEmpty) ...[
+              if (dimensions != null && !filtered)
+                storyRow(l10n.sectionRecent, dimensions.recentDiscoveries, 4),
+              if (!filtered &&
+                  dimensions != null &&
+                  dimensions.places.isNotEmpty) ...[
                 const SizedBox(height: AppSpacing.large),
                 _PlacesRow(
                   repository: repository,
                   places: dimensions.places,
-                  placeLabels: placeLabels,
+                  placeLabels: widget.placeLabels,
                   onOpen: (place) {
                     controller.clearFilters();
                     controller.togglePlace(place.placeId);
                   },
                 ),
               ],
-              if (dimensions != null &&
+              if (!filtered &&
+                  dimensions != null &&
                   dimensions.hasPersonData &&
                   dimensions.people.isNotEmpty) ...[
                 const SizedBox(height: AppSpacing.large),
@@ -113,21 +170,11 @@ class DiscoveryHome extends StatelessWidget {
                   ],
                 ),
               ],
-              if (dimensions != null && dimensions.trips.isNotEmpty) ...[
-                const SizedBox(height: AppSpacing.large),
-                ExploreRow(
-                  title: l10n.sectionTrips,
-                  children: [
-                    for (final candidate in dimensions.trips.take(10))
-                      MemoryCandidateTile(
-                        repository: repository,
-                        candidate: candidate,
-                        onTap: () => onOpenCandidate(candidate),
-                      ),
-                  ],
-                ),
-              ],
-              if (dimensions != null && dimensions.years.isNotEmpty) ...[
+              if (dimensions != null && !filtered)
+                storyRow(l10n.sectionTrips, dimensions.trips, 10),
+              if (!filtered &&
+                  dimensions != null &&
+                  dimensions.years.isNotEmpty) ...[
                 const SizedBox(height: AppSpacing.large),
                 Text(
                   l10n.sectionYears,
@@ -149,80 +196,30 @@ class DiscoveryHome extends StatelessWidget {
                   ],
                 ),
               ],
-              if (dimensions != null &&
-                  dimensions.firstMemories.isNotEmpty) ...[
+              if (dimensions != null && !filtered) ...[
+                storyRow(
+                  l10n.sectionFirstMemories,
+                  dimensions.firstMemories,
+                  10,
+                ),
+                storyRow(l10n.sectionTogether, dimensions.annualTogether, 10),
+                storyRow(l10n.sectionEvolution, dimensions.evolutions, 10),
+              ],
+              if (filtered || visible.isNotEmpty) ...[
                 const SizedBox(height: AppSpacing.large),
-                ExploreRow(
-                  title: l10n.sectionFirstMemories,
-                  children: [
-                    for (final candidate in dimensions.firstMemories.take(10))
-                      MemoryCandidateTile(
-                        repository: repository,
-                        candidate: candidate,
-                        onTap: () => onOpenCandidate(candidate),
-                      ),
-                  ],
+                Text(
+                  filtered ? l10n.filterSheetTitle : l10n.discoverStories,
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
               ],
-              if (dimensions != null &&
-                  dimensions.annualTogether.isNotEmpty) ...[
-                const SizedBox(height: AppSpacing.large),
-                ExploreRow(
-                  title: l10n.sectionTogether,
-                  children: [
-                    for (final candidate in dimensions.annualTogether.take(10))
-                      MemoryCandidateTile(
-                        repository: repository,
-                        candidate: candidate,
-                        onTap: () => onOpenCandidate(candidate),
-                      ),
-                  ],
-                ),
-              ],
-              if (dimensions != null && dimensions.evolutions.isNotEmpty) ...[
-                const SizedBox(height: AppSpacing.large),
-                ExploreRow(
-                  title: l10n.sectionEvolution,
-                  children: [
-                    for (final candidate in dimensions.evolutions.take(10))
-                      MemoryCandidateTile(
-                        repository: repository,
-                        candidate: candidate,
-                        onTap: () => onOpenCandidate(candidate),
-                      ),
-                  ],
-                ),
-              ],
-              const SizedBox(height: AppSpacing.large),
-              Text(
-                l10n.discoverStories,
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
               if (controller.hasActiveFilters) ...[
                 ActiveFilterChips(
                   query: controller.query,
-                  onRemove: (key, value) {
-                    final updated = controller.query.without(key, value);
-                    controller.clearFilters();
-                    // Re-apply the remaining selections.
-                    for (final year in updated.years) {
-                      controller.toggleYear(year);
-                    }
-                    for (final place in updated.placeIds) {
-                      controller.togglePlace(place);
-                    }
-                    for (final person in updated.personIds) {
-                      controller.togglePerson(person);
-                    }
-                    for (final type in updated.memoryTypes) {
-                      controller.toggleMemoryType(type);
-                    }
-                    for (final media in updated.mediaTypes) {
-                      controller.toggleMediaType(media);
-                    }
-                    if (updated.favoritesOnly) controller.toggleFavorites();
-                  },
-                  onClearAll: controller.clearFilters,
+                  placeLabels: widget.placeLabels.knownLabels(
+                    dimensions?.places ?? const [],
+                  ),
+                  onRemove: controller.removeFilter,
+                  onClearAll: controller.resetToRecommendations,
                 ),
                 SortBar(
                   sort: controller.query.sort,
@@ -241,22 +238,23 @@ class DiscoveryHome extends StatelessWidget {
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                 )
-              else if (hero == null)
-                const SizedBox.shrink()
               else
                 ...visible.map(
                   (candidate) => Padding(
                     padding: const EdgeInsets.only(bottom: AppSpacing.large),
-                    child: MemoryCard(
-                      candidate: candidate,
-                      repository: repository,
-                      thumbnailAssetId:
-                          candidate.representativeMediaIds.firstOrNull ??
-                          candidate.mediaIds.firstOrNull,
-                      onFeedback: kDebugMode && onFeedback != null
-                          ? (labels) => onFeedback!(candidate, labels)
-                          : null,
-                      onTap: () => onOpenCandidate(candidate),
+                    child: track(
+                      candidate,
+                      MemoryCard(
+                        candidate: candidate,
+                        repository: repository,
+                        thumbnailAssetId:
+                            candidate.representativeMediaIds.firstOrNull ??
+                            candidate.mediaIds.firstOrNull,
+                        onFeedback: kDebugMode && onFeedback != null
+                            ? (labels) => onFeedback(candidate, labels)
+                            : null,
+                        onTap: () => onOpenCandidate(candidate),
+                      ),
                     ),
                   ),
                 ),
@@ -272,11 +270,13 @@ class _HeroMemory extends StatelessWidget {
   const _HeroMemory({
     required this.repository,
     required this.candidate,
+    required this.yearPair,
     required this.onTap,
   });
 
   final MediaRepository repository;
   final MemoryCandidate candidate;
+  final List<MediaAsset> yearPair;
   final VoidCallback onTap;
 
   @override
@@ -299,23 +299,27 @@ class _HeroMemory extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              MediaPreview(
-                repository: repository,
-                assetId: coverId,
-                size: detailPreviewSize,
-                usePreview: true,
-                borderRadius: 0,
-              ),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      Colors.black.withValues(alpha: .75),
-                    ],
-                    stops: const [.45, 1],
+              if (yearPair.isNotEmpty)
+                StoryYearPair(assets: yearPair, repository: repository)
+              else
+                MediaPreview(
+                  repository: repository,
+                  assetId: coverId,
+                  size: feedPreviewSize,
+                  borderRadius: 0,
+                ),
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.transparent,
+                        Colors.black.withValues(alpha: .75),
+                      ],
+                      stops: const [.45, 1],
+                    ),
                   ),
                 ),
               ),

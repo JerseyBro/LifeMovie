@@ -107,7 +107,9 @@ States: idle / paging / dismissing / zooming / zoomedPan / animating
 
 idle
  ├── 水平单指 drag        → paging（PageView 拥有，速度敏感 snap）
- ├── 竖直单指 drag        → dismissing（照片跟手 + 背景压暗 + 缩小）
+ ├── 向下单指 drag        → dismissing（照片跟手，逐渐露出来源页面）
+ ├── 向上单指 drag        → 查看当前照片资料；短拖或反向拖回则取消
+ ├── 实况照片长按         → 保持时播放，松手或取消时停止
  ├── 双指 pinch           → zooming（绕焦心缩放，1x 连续放大）
  └── double tap           → animating（180–260ms 绕点击点 zoom in/out）
 
@@ -124,7 +126,10 @@ dismissing
 不变量（invariants）:
 - zoom > 1 的整个触摸序列内 paging 与 dismissing 禁止获得所有权（锁定在 onScaleStart 时刻判定，不在手势中途切换 physics）。
 - 任一时刻恰好一个状态拥有手势；禁止多个 boolean 任意组合。
-- 单击 chrome 显隐即时生效（tap 与 double-tap 分离仲裁：tap 立即翻 chrome，double-tap 在 tap 处理前判定；如 double-tap 发生，chrome 翻转被合并）。
+- 单击立即切换工具栏。第二次点按构成双击时恢复双击前的显隐状态，并绕点击位置缩放。横竖方向在同一次拖动中锁定，系统取消触摸时总是回位。
+- 单指平移的边界按照片的实际显示区域计算，包含当前裁剪、旋转和屏幕方向。双指的焦点可以随手移动，抬起一指可继续平移。回到适屏并结束本次触摸后，下一次单指横滑可翻页。
+- 退出时按当前照片标识重新查询原入口中可见缩略图的位置。离屏、画面已编辑或仍处于放大状态时淡出当前画面。开启「减弱动态效果」后省略缩回位移。
+- 实况动图由独立的 PhotoKit 显示适配器播放。仅在用户主动播放当前未编辑的实况照片时挂载，原生视图不接管触摸；松手、翻页或应用失活时停止。照片、视频浏览和媒体权限仍沿用既有边界。
 ```
 
 ### 媒体加载规范（Progressive Pipeline & Prefetch）

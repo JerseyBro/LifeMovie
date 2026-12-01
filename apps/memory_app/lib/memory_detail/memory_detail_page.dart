@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:media_library/media_library.dart';
 import 'package:memory_app/l10n/app_localizations.dart';
 import 'package:memory_app/media_editor/edit_recipe_store.dart';
-import 'package:memory_app/media_viewer/media_viewer_page.dart';
+import 'package:memory_app/media_viewer/open_photo_viewer.dart';
 import 'package:memory_app/media_viewer/photo_open_transition.dart';
+import 'package:memory_app/presentation/select_year_pair.dart';
 import 'package:memory_app/presentation/memory_candidate_copy_mapper.dart';
 import 'package:memory_app/widgets/media_preview.dart';
+import 'package:memory_app/widgets/story_year_pair.dart';
 import 'package:memory_domain/memory_domain.dart';
 import 'package:memory_engine/memory_engine.dart';
 
@@ -29,6 +31,7 @@ class MemoryDetailPage extends StatelessWidget {
     required this.ranker,
     required this.contextAssets,
     this.editStore,
+    this.storyActions,
   });
 
   final MemoryCandidate candidate;
@@ -40,56 +43,7 @@ class MemoryDetailPage extends StatelessWidget {
   final MemoryRanker ranker;
   final List<MediaAsset> contextAssets;
   final EditRecipeStore? editStore;
-
-  void _openViewer(
-    BuildContext context,
-    List<MediaAsset> assets,
-    int initialIndex, {
-    Rect? sourceRect,
-  }) {
-    if (assets.isEmpty) return;
-    final asset = assets[initialIndex];
-    Navigator.of(context).push(
-      PhotoViewerRoute(
-        sourceRect: sourceRect,
-        sourceThumb: ThumbnailBytesCache.instance.get(asset.id),
-        targetAspectRatio: _aspectOf(asset),
-        builder: (_) => MediaViewerPage(
-          repository: repository,
-          assets: assets,
-          initialIndex: initialIndex,
-          initialSourceRect: sourceRect,
-          initialThumb: ThumbnailBytesCache.instance.get(asset.id),
-          memoryScopeLabel: const MemoryCandidateCopyMapper()
-              .map(candidate, AppLocalizations.of(context)!)
-              .title,
-          editStore: editStore,
-        ),
-      ),
-    );
-  }
-
-  static double _aspectOf(MediaAsset asset) {
-    final width = asset.width;
-    final height = asset.height;
-    if (width == null || height == null || width == 0 || height == 0) {
-      return 3 / 4;
-    }
-    return width / height;
-  }
-
-  void _openViewerFromTile(
-    BuildContext tileContext,
-    List<MediaAsset> assets,
-    int index,
-  ) {
-    Rect? rect;
-    final box = tileContext.findRenderObject();
-    if (box is RenderBox && box.hasSize) {
-      rect = box.localToGlobal(Offset.zero) & box.size;
-    }
-    _openViewer(tileContext, assets, index, sourceRect: rect);
-  }
+  final Widget? storyActions;
 
   @override
   Widget build(BuildContext context) {
@@ -101,11 +55,32 @@ class MemoryDetailPage extends StatelessWidget {
         .length;
     final videos = allAssets.where((a) => a.type == MediaType.video).length;
     final hasLocation = allAssets.any((a) => a.location != null);
-    final breakdown = ranker.explain(
-      candidate,
-      MemoryContext(assets: contextAssets),
-    );
+    final breakdown = kDebugMode
+        ? ranker.explain(candidate, MemoryContext(assets: contextAssets))
+        : null;
     final byYear = _assetsByYear(allAssets);
+    final fact = const MemoryCandidateCopyMapper().storyFact(
+      candidate.type,
+      byYear,
+      l10n,
+      MaterialLocalizations.of(context).formatCompactDate,
+    );
+    final pair = selectYearPair(candidate.type, allAssets);
+    final highlights = representativeAssets.take(12).toList();
+
+    void open(PhotoSourceKey source, List<MediaAsset> assets, int index) {
+      openPhotoViewer(
+        context,
+        assets: assets,
+        index: index,
+        source: source,
+        repository: repository,
+        editStore: editStore,
+        memoryScopeLabel: const MemoryCandidateCopyMapper()
+            .map(candidate, l10n)
+            .title,
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -115,9 +90,28 @@ class MemoryDetailPage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(AppSpacing.large),
         children: [
-          if (representativeAssets.isNotEmpty)
+          if (pair.isNotEmpty) ...[
+            AspectRatio(
+              aspectRatio: 1.65,
+              child: StoryYearPair(
+                assets: pair,
+                repository: repository,
+                onOpen: (source, index) => open(source, pair, index),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.small),
+            Text(
+              l10n.yearPairTitle,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ] else if (representativeAssets.isNotEmpty)
             GestureDetector(
-              onTap: () => _openViewer(context, representativeAssets, 0),
+              key: PhotoSourceKey(context, representativeAssets.first.id),
+              onTap: () => open(
+                PhotoSourceKey(context, representativeAssets.first.id),
+                representativeAssets,
+                0,
+              ),
               child: AspectRatio(
                 aspectRatio: 4 / 3,
                 child: MediaPreview(
@@ -133,6 +127,7 @@ class MemoryDetailPage extends StatelessWidget {
             const MemoryCandidateCopyMapper().map(candidate, l10n).title,
             style: Theme.of(context).textTheme.displaySmall,
           ),
+          ?storyActions,
           const SizedBox(height: AppSpacing.small),
           Text(
             _dateRange(candidate),
@@ -141,15 +136,15 @@ class MemoryDetailPage extends StatelessWidget {
           const SizedBox(height: AppSpacing.small),
           Text('${l10n.detailPhotos(photos)} · ${l10n.detailVideos(videos)}'),
           if (hasLocation) Text(l10n.detailLocationHint),
+          if (fact != null) ...[
+            const SizedBox(height: AppSpacing.medium),
+            Text(fact, style: Theme.of(context).textTheme.bodyLarge),
+          ],
           const SizedBox(height: AppSpacing.large),
           _ThumbnailGrid(
             repository: repository,
-            assets: representativeAssets.take(12).toList(),
-            onOpen: (context, index) => _openViewerFromTile(
-              context,
-              representativeAssets.take(12).toList(),
-              index,
-            ),
+            assets: highlights,
+            onOpen: open,
           ),
           const SizedBox(height: AppSpacing.large),
           Text(
@@ -164,24 +159,13 @@ class MemoryDetailPage extends StatelessWidget {
                 _ThumbnailGrid(
                   repository: repository,
                   assets: entry.value.take(6).toList(),
-                  onOpen: (context, index) => _openViewerFromTile(
-                    context,
-                    entry.value.take(6).toList(),
-                    index,
-                  ),
+                  onOpen: open,
                 ),
               ],
             ),
           ),
           const SizedBox(height: AppSpacing.large),
-          FutureBuilder<String>(
-            future: ai.generateMemorySummary(memoryId: candidate.id),
-            builder: (context, snapshot) => Text(
-              snapshot.data ?? l10n.detailAiPlaceholder,
-              style: Theme.of(context).textTheme.bodyLarge,
-            ),
-          ),
-          if (kDebugMode) ...[
+          if (breakdown != null) ...[
             const Divider(height: AppSpacing.xLarge),
             Text(
               'Debug: ${candidate.type.name}',
@@ -214,7 +198,8 @@ class _ThumbnailGrid extends StatelessWidget {
 
   final MediaRepository repository;
   final List<MediaAsset> assets;
-  final void Function(BuildContext tileContext, int index) onOpen;
+  final void Function(PhotoSourceKey source, List<MediaAsset> assets, int index)
+  onOpen;
 
   @override
   Widget build(BuildContext context) => GridView.builder(
@@ -226,15 +211,19 @@ class _ThumbnailGrid extends StatelessWidget {
       mainAxisSpacing: AppSpacing.small,
       crossAxisSpacing: AppSpacing.small,
     ),
-    itemBuilder: (context, index) => Builder(
-      builder: (tileContext) => MediaPreviewTile(
-        key: ValueKey(assets[index].id),
-        repository: repository,
-        assetId: assets[index].id,
-        size: gridPreviewSize,
-        onTap: () => onOpen(tileContext, index),
-      ),
-    ),
+    itemBuilder: (_, index) {
+      final source = PhotoSourceKey(context, assets[index].id);
+      return KeyedSubtree(
+        key: source,
+        child: MediaPreviewTile(
+          key: ValueKey(assets[index].id),
+          repository: repository,
+          assetId: assets[index].id,
+          size: gridPreviewSize,
+          onTap: () => onOpen(source, assets, index),
+        ),
+      );
+    },
   );
 }
 
@@ -247,9 +236,13 @@ String _dateRange(MemoryCandidate c) {
 Map<int, List<MediaAsset>> _assetsByYear(List<MediaAsset> assets) {
   final result = <int, List<MediaAsset>>{};
   for (final asset in assets) {
+    if (asset.type == MediaType.audio) continue;
     final year = asset.creationDate?.year;
     if (year == null) continue;
     (result[year] ??= []).add(asset);
+  }
+  for (final group in result.values) {
+    group.sort((a, b) => a.creationDate!.compareTo(b.creationDate!));
   }
   return Map.fromEntries(
     result.entries.toList()..sort((a, b) => a.key.compareTo(b.key)),

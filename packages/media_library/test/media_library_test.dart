@@ -7,6 +7,144 @@ import 'package:memory_domain/memory_domain.dart';
 import 'package:test/test.dart';
 
 void main() {
+  group('matchesAccessibleSnapshot', () {
+    test(
+      'compares all pages in any order and rejects changed selections',
+      () async {
+        final assets = _syntheticAssets(1000);
+        final live = _PagedRepository([...assets.reversed]);
+        expect(await matchesAccessibleSnapshot(live, assets), isTrue);
+        expect(live.offsets, [0, 500, 1000]);
+        final replaced = [
+          ...assets.take(999),
+          const MediaAsset(id: 'replacement', type: MediaType.image),
+        ];
+        expect(
+          await matchesAccessibleSnapshot(
+            MockMediaRepository(replaced),
+            assets,
+          ),
+          isFalse,
+        );
+        expect(
+          await matchesAccessibleSnapshot(
+            MockMediaRepository(assets),
+            replaced,
+          ),
+          isFalse,
+        );
+        expect(
+          await matchesAccessibleSnapshot(
+            MockMediaRepository(assets),
+            assets.skip(1).toList(),
+          ),
+          isFalse,
+        );
+        expect(
+          await matchesAccessibleSnapshot(MockMediaRepository(assets), [
+            ...assets,
+            assets.first,
+          ]),
+          isFalse,
+        );
+        expect(
+          await matchesAccessibleSnapshot(
+            MockMediaRepository([assets.first, assets.first]),
+            assets.take(2).toList(),
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'detects changes in each normalized metadata field at index precision',
+      () async {
+        final record = <String, Object?>{
+          'localIdentifier': 'item',
+          'type': 'image',
+          'creationDate': '2026-01-01T00:00:00.123Z',
+          'modificationDate': '2026-01-01T00:00:00.456Z',
+          'durationMs': 123,
+          'width': 100,
+          'height': 80,
+          'latitude': 0.0,
+          'longitude': 0.0,
+          'isFavorite': false,
+          'isLivePhoto': false,
+          'personIds': ['group-1'],
+        };
+        final cached = PhotoKitMediaRepository.decodeAssets([record]);
+        Future<bool> matches(Map<String, Object?> changes) =>
+            matchesAccessibleSnapshot(
+              MockMediaRepository(
+                PhotoKitMediaRepository.decodeAssets([
+                  {...record, ...changes},
+                ]),
+              ),
+              cached,
+            );
+        expect(
+          await matches({
+            'creationDate': '2026-01-01T00:00:00.123999Z',
+            'modificationDate': '2026-01-01T00:00:00.456001Z',
+          }),
+          isTrue,
+        );
+        final differences = <String, Object?>{
+          'localIdentifier': 'different',
+          'type': 'video',
+          'creationDate': '2026-01-01T00:00:00.124Z',
+          'modificationDate': null,
+          'durationMs': 124,
+          'width': 99,
+          'height': null,
+          'latitude': 0.1,
+          'longitude': 0.2,
+          'isFavorite': true,
+          'isLivePhoto': true,
+          'personIds': ['group-2'],
+        };
+        for (final entry in differences.entries) {
+          expect(
+            await matches({entry.key: entry.value}),
+            isFalse,
+            reason: entry.key,
+          );
+        }
+      },
+    );
+
+    test(
+      'cancellation before or during a page fails closed; read errors propagate',
+      () async {
+        final assets = _syntheticAssets(1001);
+        final repository = _PagedRepository(assets);
+        expect(
+          await matchesAccessibleSnapshot(
+            repository,
+            assets,
+            cancelled: () => true,
+          ),
+          isFalse,
+        );
+        expect(repository.offsets, isEmpty);
+        expect(
+          await matchesAccessibleSnapshot(
+            repository,
+            assets,
+            cancelled: () => repository.offsets.length >= 2,
+          ),
+          isFalse,
+        );
+        expect(repository.offsets, [0, 500]);
+        await expectLater(
+          matchesAccessibleSnapshot(_FailingRepository(), assets),
+          throwsA(isA<PermissionFailure>()),
+        );
+      },
+    );
+  });
   test('permission mapping covers every PhotoKit status', () {
     expect(
       PhotoKitMediaRepository.mapPermission('notDetermined'),
@@ -242,6 +380,22 @@ List<MediaAsset> _syntheticAssets(int count) => List.generate(count, (i) {
     isLivePhoto: false,
   );
 });
+
+class _PagedRepository extends MockMediaRepository {
+  _PagedRepository(super.assets);
+
+  final offsets = <int>[];
+
+  @override
+  Future<List<MediaAsset>> fetchAssets({
+    int offset = 0,
+    int limit = 200,
+    MediaTypeFilter filter = MediaTypeFilter.all,
+  }) {
+    offsets.add(offset);
+    return super.fetchAssets(offset: offset, limit: limit, filter: filter);
+  }
+}
 
 class _RecordingChannel extends MethodChannel {
   _RecordingChannel() : super('test');

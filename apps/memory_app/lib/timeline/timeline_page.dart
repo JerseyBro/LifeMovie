@@ -2,6 +2,7 @@ import 'package:design_system/design_system.dart';
 import 'package:flutter/material.dart';
 import 'package:media_library/media_library.dart';
 import 'package:memory_app/l10n/app_localizations.dart';
+import 'package:memory_app/media_viewer/photo_open_transition.dart';
 import 'package:memory_app/widgets/media_preview.dart';
 import 'package:memory_domain/memory_domain.dart';
 
@@ -19,7 +20,7 @@ class TimelinePage extends StatelessWidget {
   final MediaRepository repository;
 
   /// Opens the fullscreen viewer for [assets] at [index] (with source rect).
-  final void Function(List<MediaAsset> assets, int index, Rect? sourceRect)
+  final void Function(List<MediaAsset> assets, int index, PhotoSourceKey source)
   onOpenAssets;
 
   @override
@@ -71,7 +72,7 @@ class _YearSection extends StatelessWidget {
   final int year;
   final List<MediaAsset> assets;
   final MediaRepository repository;
-  final void Function(List<MediaAsset> assets, int index, Rect? sourceRect)
+  final void Function(List<MediaAsset> assets, int index, PhotoSourceKey source)
   onOpenAssets;
 
   @override
@@ -128,7 +129,7 @@ class _MonthSection extends StatelessWidget {
   final int month;
   final List<MediaAsset> assets;
   final MediaRepository repository;
-  final void Function(List<MediaAsset> assets, int index, Rect? sourceRect)
+  final void Function(List<MediaAsset> assets, int index, PhotoSourceKey source)
   onOpenAssets;
 
   @override
@@ -151,22 +152,19 @@ class _MonthSection extends StatelessWidget {
             mainAxisSpacing: AppSpacing.xSmall,
             crossAxisSpacing: AppSpacing.xSmall,
           ),
-          itemBuilder: (context, index) => Builder(
-            builder: (tileContext) => MediaPreviewTile(
-              key: ValueKey(assets[index].id),
-              repository: repository,
-              assetId: assets[index].id,
-              size: gridPreviewSize,
-              onTap: () {
-                Rect? rect;
-                final box = tileContext.findRenderObject();
-                if (box is RenderBox && box.hasSize) {
-                  rect = box.localToGlobal(Offset.zero) & box.size;
-                }
-                onOpenAssets(assets, index, rect);
-              },
-            ),
-          ),
+          itemBuilder: (_, index) {
+            final source = PhotoSourceKey(context, assets[index].id);
+            return KeyedSubtree(
+              key: source,
+              child: MediaPreviewTile(
+                key: ValueKey(assets[index].id),
+                repository: repository,
+                assetId: assets[index].id,
+                size: gridPreviewSize,
+                onTap: () => onOpenAssets(assets, index, source),
+              ),
+            );
+          },
         ),
         const SizedBox(height: AppSpacing.medium),
       ],

@@ -110,14 +110,20 @@ class MemoryDiscoveryQuery {
   /// dimension either is empty or has at least one hit inside the candidate.
   bool matchesCandidate(
     MemoryCandidate candidate,
-    Map<String, MediaAsset> assetsById,
-  ) {
+    Map<String, MediaAsset> assetsById, {
+    Map<String, String>? placeIdByAsset,
+  }) {
     if (years.isNotEmpty) {
       final candidateYears = _candidateYears(candidate, assetsById);
       if (!years.any(candidateYears.contains)) return false;
     }
-    if (placeIds.isNotEmpty && !placeIds.any(candidate.placeIds.contains)) {
-      return false;
+    if (placeIds.isNotEmpty) {
+      final matchesPlace = placeIdByAsset == null
+          ? placeIds.any(candidate.placeIds.contains)
+          : candidate.mediaIds.any(
+              (assetId) => placeIds.contains(placeIdByAsset[assetId]),
+            );
+      if (!matchesPlace) return false;
     }
     if (personIds.isNotEmpty && !personIds.any(candidate.personIds.contains)) {
       return false;

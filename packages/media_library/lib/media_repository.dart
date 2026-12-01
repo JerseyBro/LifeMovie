@@ -1,5 +1,6 @@
 library;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:memory_domain/memory_domain.dart';
 
@@ -87,6 +88,49 @@ abstract interface class MediaRepository {
   /// unavailable. Never exposes exact coordinates in UI/logging.
   Future<String?> loadPlaceLabel(GeoPoint location);
 }
+
+/// Checks an indexed snapshot against every currently accessible media record.
+/// Reads metadata only; permission and repository failures propagate to callers.
+Future<bool> matchesAccessibleSnapshot(
+  MediaRepository repository,
+  List<MediaAsset> cached, {
+  bool Function()? cancelled,
+}) async {
+  if (cancelled?.call() == true) return false;
+  final remaining = {
+    for (final asset in cached) asset.localIdentifier ?? asset.id: asset,
+  };
+  if (remaining.length != cached.length) return false;
+
+  const pageSize = 500;
+  for (var offset = 0; ; offset += pageSize) {
+    final page = await repository.fetchAssets(offset: offset, limit: pageSize);
+    if (cancelled?.call() == true) return false;
+    for (final asset in page) {
+      final previous = remaining.remove(asset.localIdentifier ?? asset.id);
+      if (previous == null || !_matchesIndexedMetadata(previous, asset)) {
+        return false;
+      }
+    }
+    if (page.length < pageSize) return remaining.isEmpty;
+  }
+}
+
+bool _matchesIndexedMetadata(MediaAsset a, MediaAsset b) =>
+    a.id == b.id &&
+    a.type == b.type &&
+    a.creationDate?.millisecondsSinceEpoch ==
+        b.creationDate?.millisecondsSinceEpoch &&
+    a.modificationDate?.millisecondsSinceEpoch ==
+        b.modificationDate?.millisecondsSinceEpoch &&
+    a.duration?.inMilliseconds == b.duration?.inMilliseconds &&
+    a.width == b.width &&
+    a.height == b.height &&
+    a.location?.latitude == b.location?.latitude &&
+    a.location?.longitude == b.location?.longitude &&
+    a.isFavorite == b.isFavorite &&
+    a.isLivePhoto == b.isLivePhoto &&
+    listEquals(a.personIds, b.personIds);
 
 class MockMediaRepository implements MediaRepository {
   MockMediaRepository([

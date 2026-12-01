@@ -1,22 +1,26 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:analytics/analytics.dart';
 import 'package:ai_gateway/ai_gateway.dart';
-import 'package:design_system/design_system.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:media_library/media_library.dart';
+import 'package:memory_app/app/library_access_page.dart';
+import 'package:memory_app/app/load_media_index.dart';
 import 'package:memory_app/discovery/discovery_controller.dart';
 import 'package:memory_app/discovery/discovery_home.dart';
 import 'package:memory_app/discovery/place_label_resolver.dart';
 import 'package:memory_app/l10n/app_localizations.dart';
 import 'package:memory_app/media_editor/edit_recipe_store.dart';
-import 'package:memory_app/media_viewer/media_viewer_page.dart';
+import 'package:memory_app/media_viewer/open_photo_viewer.dart';
 import 'package:memory_app/media_viewer/photo_open_transition.dart';
 import 'package:memory_app/memory_detail/memory_detail_page.dart';
 import 'package:memory_app/screens/memory_lab_page.dart';
 import 'package:memory_app/search/search_page.dart';
+import 'package:memory_app/story_library/story_library.dart';
+import 'package:memory_app/story_library/story_library_page.dart';
 import 'package:memory_app/timeline/timeline_page.dart';
 import 'package:memory_app/widgets/media_preview.dart';
 import 'package:memory_domain/memory_domain.dart';
@@ -33,18 +37,21 @@ class MemoryAppRoot extends StatefulWidget {
     this.persistentIndex,
     this.analytics,
     this.ai,
+    this.storyLibrary,
   });
 
   final MediaRepository? repository;
   final PersistentMediaIndex? persistentIndex;
   final Analytics? analytics;
   final AiService? ai;
+  final StoryLibrary? storyLibrary;
 
   @override
   State<MemoryAppRoot> createState() => _MemoryAppRootState();
 }
 
-class _MemoryAppRootState extends State<MemoryAppRoot> {
+class _MemoryAppRootState extends State<MemoryAppRoot>
+    with WidgetsBindingObserver {
   late final MediaRepository repository =
       widget.repository ??
       (Platform.isIOS ? PhotoKitMediaRepository() : MockMediaRepository());
@@ -57,7 +64,19 @@ class _MemoryAppRootState extends State<MemoryAppRoot> {
   final DiscoveryController discoveryController = DiscoveryController();
   late final PlaceLabelResolver placeLabels = PlaceLabelResolver(repository);
 
-  final ScanCancellationToken cancellationToken = ScanCancellationToken();
+  StoryLibrary? _library;
+  Future<void>? _storesReady;
+  Future<void> _scanQueue = Future.value();
+  ScanCancellationToken? _activeScan;
+  int _accessRevision = 0;
+  bool _checkingAccess = true;
+  bool _backgrounded = false;
+  int _foregroundEpoch = 0;
+  OverlayEntry? _privacyCover;
+  Future<void> _closingRoutes = Future.value();
+  final _firstCardClock = Stopwatch()..start();
+  final _impressions = <String, int>{};
+  final _opened = <String>{};
   final MemoryCandidateDeduplicator deduplicator =
       const MemoryCandidateDeduplicator();
   final FeedDiversityController diversity = const FeedDiversityController();
@@ -89,7 +108,8 @@ class _MemoryAppRootState extends State<MemoryAppRoot> {
   IndexProgress? progress;
   bool onboardingComplete = false;
   bool scanning = false;
-  String? failureMessage;
+  bool _failed = false;
+  List<MemoryCandidate> _deduplicated = const [];
   int _tab = 0;
 
   MemoryRanker get ranker => WeightedMemoryRanker(
@@ -101,101 +121,305 @@ class _MemoryAppRootState extends State<MemoryAppRoot> {
   void initState() {
     super.initState();
     discoveryController.onOpenCandidate = _openCandidate;
-    _prepareStores();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_refreshAccess());
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _activeScan?.cancel();
+    _library?.removeListener(_publishStories);
+    if (widget.storyLibrary == null) _library?.dispose();
+    _removeCover();
+    placeLabels.dispose();
     discoveryController.dispose();
-    cancellationToken.cancel();
-    persistentIndex?.close();
+    unawaited(_scanQueue.then((_) => persistentIndex?.close()));
     super.dispose();
   }
 
-  Future<void> _prepareStores() async {
-    if (kIsWeb) return;
-    try {
-      final dir = await getApplicationSupportDirectory();
-      evaluationStore = JsonFileMemoryEvaluationStore(
-        File('${dir.path}/memory_evaluations.json'),
-      );
-      editStore = EditRecipeStore(
-        File('${dir.path}/lifemovie_edit_recipes.json'),
-      );
-    } on Object {
-      evaluationStore = InMemoryMemoryEvaluationStore();
-      editStore = EditRecipeStore.inMemory();
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused && !_backgrounded) {
+      _backgrounded = true;
+      _accessRevision++;
+      _activeScan?.cancel();
+      // Cover the entire navigator, including an open viewer or editor.
+      _foregroundEpoch++;
+      if (_privacyCover == null) {
+        final cover = OverlayEntry(
+          builder: (_) => const BlockSemantics(child: LibraryAccessCheck()),
+        );
+        _privacyCover = cover;
+        Overlay.of(context, rootOverlay: true).insert(cover);
+        setState(() {});
+      }
+    } else if (state == AppLifecycleState.resumed && _backgrounded) {
+      _backgrounded = false;
+      unawaited(_resume());
     }
   }
 
-  Future<void> _start() async {
+  void _removeCover() {
+    final cover = _privacyCover;
+    if (cover == null) return;
+    cover.remove();
+    cover.dispose();
+    _privacyCover = null;
+  }
+
+  Future<void> _resume() async {
+    final foreground = _foregroundEpoch;
+    final revision = ++_accessRevision;
+    try {
+      final status = await repository.getPermissionStatus();
+      if (!mounted || revision != _accessRevision) return;
+      if (onboardingComplete &&
+          !scanning &&
+          !_failed &&
+          status == permission &&
+          await matchesAccessibleSnapshot(
+            repository,
+            indexedAssets,
+            cancelled: () => !mounted || revision != _accessRevision,
+          )) {
+        return;
+      }
+      if (!mounted || revision != _accessRevision) return;
+      await _refreshAccess(knownStatus: status);
+    } on Object {
+      if (!mounted || revision != _accessRevision) return;
+      _clearContent();
+      setState(() {
+        _checkingAccess = false;
+        _failed = true;
+      });
+    } finally {
+      await _closingRoutes;
+      if (mounted &&
+          foreground == _foregroundEpoch &&
+          !_backgrounded &&
+          !_checkingAccess) {
+        _removeCover();
+        setState(() {});
+      }
+    }
+  }
+
+  // Old detail routes may still contain media that was removed in Settings.
+  void _clearContent() {
+    final closing = <Future<dynamic>>[];
+    Navigator.of(context).popUntil((route) {
+      if (!route.isFirst && route is TransitionRoute) {
+        closing.add(route.completed);
+      }
+      return route.isFirst;
+    });
+    _closingRoutes = Future.wait(closing);
+    ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+    ThumbnailBytesCache.instance.clear();
+    setState(() {
+      _checkingAccess = true;
+      onboardingComplete = false;
+      scanning = false;
+      _failed = false;
+      indexedAssets = const [];
+      rawCandidates = const [];
+      rankedCandidates = const [];
+      _deduplicated = const [];
+      feedCandidates = const [];
+      stats = null;
+      progress = null;
+      _tab = 0;
+    });
+    discoveryController.clearFilters();
+    _library?.updateCandidates(const []);
+  }
+
+  Future<void> _prepareStores() async {
+    if (_library != null) return;
+    StoryLibrary? library = widget.storyLibrary;
+    if (library == null) {
+      try {
+        final dir = await getApplicationSupportDirectory();
+        evaluationStore = JsonFileMemoryEvaluationStore(
+          File('${dir.path}/memory_evaluations.json'),
+        );
+        editStore = EditRecipeStore(
+          File('${dir.path}/lifemovie_edit_recipes.json'),
+        );
+        library = StoryLibrary(
+          File('${dir.path}/lifemovie_story_library.json'),
+        );
+      } on Exception {
+        // Unsupported platforms use the mock library. iOS must restore its
+        // actual choices before it can safely recommend any stories.
+        if (Platform.isIOS) rethrow;
+        library = StoryLibrary.inMemory();
+      }
+    }
+    try {
+      await library.load();
+    } catch (_) {
+      if (widget.storyLibrary == null) library.dispose();
+      rethrow;
+    }
+    if (!mounted) {
+      if (widget.storyLibrary == null) library.dispose();
+      return;
+    }
+    _library = library..addListener(_publishStories);
+  }
+
+  Future<void> _refreshAccess({
+    Future<MediaPermissionStatus> Function()? changeAccess,
+    MediaPermissionStatus? knownStatus,
+  }) async {
+    final revision = ++_accessRevision;
+    _activeScan?.cancel();
+    if (!_checkingAccess || _failed) _clearContent();
+    try {
+      final status =
+          knownStatus ??
+          await (changeAccess ?? repository.getPermissionStatus)();
+      if (!mounted) return;
+      if (revision != _accessRevision) {
+        // A system picker may finish after an intervening background/restore.
+        if (changeAccess != null && !_backgrounded) await _refreshAccess();
+        return;
+      }
+      _trackPermission(status);
+      final allowed =
+          status == MediaPermissionStatus.authorized ||
+          status == MediaPermissionStatus.limited;
+      if (allowed) {
+        try {
+          await (_storesReady ??= _prepareStores());
+        } catch (_) {
+          _storesReady = null;
+          rethrow;
+        }
+      }
+      if (!mounted || revision != _accessRevision) return;
+      setState(() {
+        permission = status;
+        onboardingComplete = allowed;
+        _checkingAccess = false;
+      });
+      if (allowed) await _scan();
+    } on Object {
+      if (mounted && revision == _accessRevision) {
+        setState(() {
+          _failed = true;
+          _checkingAccess = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _start() {
     analytics.track('onboarding_started');
     analytics.track('photo_permission_requested');
-    final result = await repository.requestPermission();
-    _trackPermission(result);
-    setState(() => permission = result);
-    if (result == MediaPermissionStatus.authorized ||
-        result == MediaPermissionStatus.limited) {
-      setState(() => onboardingComplete = true);
-      await _scan();
+    return _refreshAccess(changeAccess: repository.requestPermission);
+  }
+
+  Future<void> _scan() {
+    if (!onboardingComplete || _backgrounded) return Future.value();
+    _activeScan?.cancel();
+    final token = _activeScan = ScanCancellationToken();
+    setState(() {
+      scanning = true;
+      _failed = false;
+      progress = null;
+    });
+    // Two reconciliations must never update or delete each other's rows.
+    _scanQueue = _scanQueue.then((_) => _runScan(token));
+    return _scanQueue;
+  }
+
+  Future<void> _runScan(ScanCancellationToken token) async {
+    if (token.isCancelled) return;
+    analytics.track('media_index_started');
+    try {
+      final snapshot = await loadMediaIndex(
+        repository,
+        persistent: persistentIndex,
+        cancellation: token,
+        onProgress: (value) {
+          if (mounted && !token.isCancelled) setState(() => progress = value);
+        },
+      );
+      if (!mounted || token.isCancelled || snapshot == null) {
+        analytics.track('media_index_cancelled');
+        return;
+      }
+      final assets = snapshot.assets;
+      final memoryContext = MemoryContext(assets: assets);
+      final discovered = await _discover(memoryContext);
+      if (!mounted || token.isCancelled) return;
+      final ranked = ranker.rank(discovered, memoryContext);
+      stats = snapshot.stats;
+      indexedAssets = assets;
+      rawCandidates = discovered;
+      rankedCandidates = ranked;
+      _deduplicated = deduplicator.deduplicate(ranked);
+      analytics.track('media_index_completed', {'count': assets.length});
+      analytics.track('memory_candidate_ranked', {'count': ranked.length});
+      _library!.updateCandidates(ranked);
+      setState(() => scanning = false);
+    } on Object catch (error) {
+      if (!mounted || token.isCancelled) return;
+      analytics.track('media_index_failed', {
+        'code': switch (error) {
+          MediaFailure failure => failure.code,
+          IndexFailure failure => failure.code,
+          _ => 'scan_failed',
+        },
+      });
+      setState(() {
+        scanning = false;
+        _failed = true;
+      });
     }
   }
 
-  Future<void> _scan() async {
-    setState(() {
-      scanning = true;
-      failureMessage = null;
-      progress = null;
-    });
-    analytics.track('media_index_started');
-    try {
-      final assets = await _indexAssets();
-      final memoryContext = MemoryContext(assets: assets);
-      final discovered = await _discover(memoryContext);
-      final ranked = ranker.rank(discovered, memoryContext);
-      final deduped = deduplicator.deduplicate(ranked);
-      final feed = diversity.diversify(deduped, limit: 20);
-
-      analytics.track('media_index_completed', {'count': assets.length});
-      analytics.track('memory_candidate_ranked', {'count': ranked.length});
-      for (var i = 0; i < feed.take(10).length; i += 1) {
-        analytics.track('memory_candidate_impression', {
-          'rule': feed[i].type.name,
-          'rank': i + 1,
-          'scoreBucket': (feed[i].score ~/ 10) * 10,
-        });
-      }
-      if (mounted) {
-        setState(() {
-          indexedAssets = assets;
-          rawCandidates = discovered;
-          rankedCandidates = ranked;
-          feedCandidates = feed;
-          scanning = false;
-        });
-        discoveryController.update(
-          rankedCandidates: ranked,
-          feedCandidates: feed,
-          assets: assets,
-        );
-      }
-    } on MediaFailure catch (error) {
-      analytics.track('media_index_failed', {'code': error.code});
-      if (mounted) {
-        setState(() {
-          failureMessage = error.message;
-          scanning = false;
-        });
-      }
-    } on IndexFailure catch (error) {
-      analytics.track('media_index_failed', {'code': error.code});
-      if (mounted) {
-        setState(() {
-          failureMessage = error.message;
-          scanning = false;
-        });
-      }
+  void _publishStories() {
+    final library = _library;
+    if (library == null || !mounted) return;
+    final visible = rankedCandidates
+        .where((c) => !library.isHidden(c))
+        .toList();
+    // A save toggle only changes the local collection. Keep the current
+    // dimensions and resolved search labels until discovery data changes.
+    if (identical(discoveryController.assets, indexedAssets) &&
+        listEquals(discoveryController.rankedCandidates, visible)) {
+      return;
     }
+    feedCandidates = diversity.diversify(
+      _deduplicated.where((c) => !library.isHidden(c)).toList(),
+      limit: 20,
+    );
+    discoveryController.update(
+      rankedCandidates: visible,
+      feedCandidates: feedCandidates,
+      assets: indexedAssets,
+    );
+  }
+
+  void _onImpression(MemoryCandidate candidate, int rank) {
+    if (_impressions.containsKey(candidate.id)) return;
+    _impressions[candidate.id] = rank;
+    if (_firstCardClock.isRunning) {
+      _firstCardClock.stop();
+      analytics.track('first_story_card_visible', {
+        'elapsedMs': _firstCardClock.elapsedMilliseconds,
+      });
+    }
+    analytics.track('memory_candidate_impression', {
+      'rule': candidate.type.name,
+      'rank': rank,
+      'scoreBucket': (candidate.score ~/ 10) * 10,
+    });
   }
 
   Future<List<MemoryCandidate>> _discover(MemoryContext memoryContext) async {
@@ -255,61 +479,8 @@ class _MemoryAppRootState extends State<MemoryAppRoot> {
         .toList(growable: false);
   }
 
-  Future<List<MediaAsset>> _indexAssets() async {
-    final persistent = persistentIndex;
-    if (persistent != null) {
-      final result = await persistent.reconcile(
-        repository,
-        cancellationToken: cancellationToken,
-        onProgress: (value) {
-          if (mounted) setState(() => progress = value);
-        },
-      );
-      if (result.cancelled) {
-        analytics.track('media_index_cancelled');
-      }
-      if (result.failure != null) {
-        throw result.failure!;
-      }
-      stats = await persistent.stats();
-      // P0-6: never silently truncate library. Paginate for completeness.
-      final count = stats?.total ?? 0;
-      if (count > 50000) {
-        debugPrint('Warning: library exceeds 50K ($count), paging full set.');
-      }
-      return persistent.allAssetsPaged();
-    }
-
-    final index = MediaIndex();
-    await index.reconcile(
-      repository,
-      cancellationToken: cancellationToken,
-      onProgress: (value) {
-        if (mounted) setState(() => progress = value);
-      },
-    );
-    stats = MediaIndexStats(
-      total: index.assets.length,
-      photos: index.assets
-          .where(
-            (a) => a.type == MediaType.image || a.type == MediaType.livePhoto,
-          )
-          .length,
-      videos: index.assets.where((a) => a.type == MediaType.video).length,
-      livePhotos: index.assets.where((a) => a.isLivePhoto).length,
-      favorites: index.assets.where((a) => a.isFavorite).length,
-      placeClusterCount: index.assets.where((a) => a.location != null).isEmpty
-          ? 0
-          : 1,
-    );
-    return index.assets;
-  }
-
-  Future<void> _manageLimitedLibrary() async {
-    final result = await repository.presentLimitedLibraryPicker();
-    setState(() => permission = result);
-    await _scan();
-  }
+  Future<void> _manageLimitedLibrary() =>
+      _refreshAccess(changeAccess: repository.presentLimitedLibraryPicker);
 
   Future<void> _saveEvaluation(
     MemoryCandidate candidate,
@@ -338,6 +509,15 @@ class _MemoryAppRootState extends State<MemoryAppRoot> {
   }
 
   void _openCandidate(MemoryCandidate candidate) {
+    final library = _library;
+    if (library == null ||
+        !rankedCandidates.contains(candidate) ||
+        library.isHidden(candidate)) {
+      return;
+    }
+    if (_opened.add(candidate.id) && _opened.length == 2) {
+      analytics.track('second_distinct_story_opened');
+    }
     analytics.track('memory_candidate_opened', {
       'rule': candidate.type.name,
       'scoreBucket': (candidate.score ~/ 10) * 10,
@@ -350,7 +530,12 @@ class _MemoryAppRootState extends State<MemoryAppRoot> {
     if (!mounted) return;
     Navigator.of(context).push(
       CupertinoPageRoute(
-        builder: (_) => MemoryDetailPage(
+        builder: (detailContext) => MemoryDetailPage(
+          storyActions: StoryLibraryActions(
+            library: library,
+            candidate: candidate,
+            onHidden: () => Navigator.of(detailContext).pop(),
+          ),
           candidate: candidate,
           allAssets: candidate.mediaIds
               .map((id) => assetsById[id])
@@ -389,16 +574,47 @@ class _MemoryAppRootState extends State<MemoryAppRoot> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    if (_failed) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(l10n.discoveryLoadFailed),
+              TextButton(
+                onPressed: _refreshAccess,
+                child: Text(l10n.onboardingRetry),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_checkingAccess) {
+      return const LibraryAccessCheck();
+    }
     if (!onboardingComplete) {
-      return _Onboarding(permission: permission, onStart: _start);
+      return LibraryOnboarding(permission: permission, onStart: _start);
     }
     if (scanning) {
-      return _IndexingPage(progress: progress);
+      return LibraryIndexingPage(progress: progress);
     }
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.appTitle),
         actions: [
+          IconButton(
+            tooltip: l10n.storyLibraryTitle,
+            icon: const Icon(Icons.bookmarks_outlined),
+            onPressed: () => Navigator.of(context).push(
+              CupertinoPageRoute(
+                builder: (_) => StoryLibraryPage(
+                  library: _library!,
+                  onOpen: _openCandidate,
+                ),
+              ),
+            ),
+          ),
           if (permission == MediaPermissionStatus.limited)
             IconButton(
               tooltip: l10n.manageLimitedPhotos,
@@ -427,6 +643,18 @@ class _MemoryAppRootState extends State<MemoryAppRoot> {
                     onRescan: _scan,
                     onSaveEvaluation: _saveEvaluation,
                     evaluationStore: evaluationStore,
+                    session: (
+                      visibleRanks:
+                          _impressions.values
+                              .where((rank) => rank <= 10)
+                              .toSet()
+                              .toList()
+                            ..sort(),
+                      distinctOpens: _opened.length,
+                      firstCardMs: _firstCardClock.isRunning
+                          ? null
+                          : _firstCardClock.elapsedMilliseconds,
+                    ),
                   ),
                 ),
               ),
@@ -438,6 +666,8 @@ class _MemoryAppRootState extends State<MemoryAppRoot> {
         index: _tab,
         children: [
           DiscoveryHome(
+            active: _tab == 0 && _privacyCover == null && !_backgrounded,
+            onImpression: _onImpression,
             controller: discoveryController,
             repository: repository,
             placeLabels: placeLabels,
@@ -452,6 +682,7 @@ class _MemoryAppRootState extends State<MemoryAppRoot> {
             onOpenAssets: _openTimelineAssets,
           ),
           DiscoverySearchPage(
+            placeLabels: placeLabels,
             controller: discoveryController,
             repository: repository,
           ),
@@ -484,134 +715,13 @@ class _MemoryAppRootState extends State<MemoryAppRoot> {
   void _openTimelineAssets(
     List<MediaAsset> assets,
     int index,
-    Rect? sourceRect,
-  ) {
-    if (assets.isEmpty) return;
-    final asset = assets[index];
-    Navigator.of(context).push(
-      PhotoViewerRoute(
-        sourceRect: sourceRect,
-        sourceThumb: ThumbnailBytesCache.instance.get(asset.id),
-        targetAspectRatio: _aspectOf(asset),
-        builder: (_) => MediaViewerPage(
-          repository: repository,
-          assets: assets,
-          initialIndex: index,
-          initialSourceRect: sourceRect,
-          initialThumb: ThumbnailBytesCache.instance.get(asset.id),
-          editStore: editStore,
-        ),
-      ),
-    );
-  }
-
-  static double _aspectOf(MediaAsset asset) {
-    final width = asset.width;
-    final height = asset.height;
-    if (width == null || height == null || width == 0 || height == 0) {
-      return 3 / 4;
-    }
-    return width / height;
-  }
-}
-
-class _Onboarding extends StatelessWidget {
-  const _Onboarding({required this.permission, required this.onStart});
-
-  final MediaPermissionStatus permission;
-  final VoidCallback onStart;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final denied =
-        permission == MediaPermissionStatus.denied ||
-        permission == MediaPermissionStatus.restricted;
-    return Scaffold(
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.large),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Spacer(),
-              const Icon(
-                Icons.photo_outlined,
-                size: 42,
-                color: AppColor.accent,
-              ),
-              const SizedBox(height: AppSpacing.large),
-              Text(
-                l10n.onboardingTitle,
-                style: Theme.of(context).textTheme.displaySmall,
-              ),
-              const SizedBox(height: AppSpacing.medium),
-              Text(
-                l10n.onboardingSubtitle,
-                style: Theme.of(context).textTheme.bodyLarge,
-              ),
-              const SizedBox(height: AppSpacing.medium),
-              Text(
-                l10n.limitedPermissionHint,
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-              const Spacer(),
-              if (denied) ...[
-                Text(l10n.permissionUnavailable),
-                const SizedBox(height: AppSpacing.medium),
-              ],
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: onStart,
-                  child: Text(
-                    permission == MediaPermissionStatus.notDetermined
-                        ? l10n.onboardingCta
-                        : l10n.onboardingRetry,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _IndexingPage extends StatelessWidget {
-  const _IndexingPage({required this.progress});
-
-  final IndexProgress? progress;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final count = progress?.indexed ?? progress?.scanned ?? 0;
-    return Scaffold(
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.large),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Spacer(),
-              Text(
-                l10n.indexingTitle,
-                style: Theme.of(context).textTheme.displaySmall,
-              ),
-              const SizedBox(height: AppSpacing.medium),
-              Text(
-                l10n.indexingCount(count),
-                style: Theme.of(context).textTheme.bodyLarge,
-              ),
-              const SizedBox(height: AppSpacing.large),
-              const LinearProgressIndicator(),
-              const Spacer(),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+    PhotoSourceKey source,
+  ) => openPhotoViewer(
+    context,
+    assets: assets,
+    index: index,
+    source: source,
+    repository: repository,
+    editStore: editStore,
+  );
 }

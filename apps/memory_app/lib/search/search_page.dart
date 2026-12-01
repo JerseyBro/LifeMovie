@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:media_library/media_library.dart';
 import 'package:memory_app/discovery/discovery_controller.dart';
 import 'package:memory_app/discovery/discovery_sections.dart';
+import 'package:memory_app/discovery/place_label_resolver.dart';
 import 'package:memory_app/l10n/app_localizations.dart';
 import 'package:memory_app/presentation/memory_candidate_copy_mapper.dart';
 import 'package:memory_app/search/discovery_filter_sheet.dart';
@@ -16,10 +17,12 @@ class DiscoverySearchPage extends StatefulWidget {
     super.key,
     required this.controller,
     required this.repository,
+    this.placeLabels,
   });
 
   final DiscoveryController controller;
   final MediaRepository repository;
+  final PlaceLabelResolver? placeLabels;
 
   @override
   State<DiscoverySearchPage> createState() => _DiscoverySearchPageState();
@@ -27,10 +30,15 @@ class DiscoverySearchPage extends StatefulWidget {
 
 class _DiscoverySearchPageState extends State<DiscoverySearchPage> {
   final TextEditingController _textController = TextEditingController();
+  PlaceLabelResolver? _localPlaceLabels;
+  PlaceLabelResolver get _placeLabels =>
+      widget.placeLabels ??
+      (_localPlaceLabels ??= PlaceLabelResolver(widget.repository));
 
   @override
   void dispose() {
     _textController.dispose();
+    _localPlaceLabels?.dispose();
     super.dispose();
   }
 
@@ -38,10 +46,23 @@ class _DiscoverySearchPageState extends State<DiscoverySearchPage> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: Listenable.merge([widget.controller, _placeLabels]),
       builder: (context, _) {
-        final results = widget.controller.searchResults(_textController.text);
         final dimensions = widget.controller.dimensions();
+        final includePlaces =
+            _textController.text.trim().isNotEmpty ||
+            widget.controller.query.placeIds.isNotEmpty;
+        final placeLabels = includePlaces && dimensions != null
+            ? _placeLabels.knownLabels(dimensions.places)
+            : const <String, String>{};
+        final results = widget.controller.searchResults(
+          _textController.text,
+          textOf: (candidate) {
+            final copy = const MemoryCandidateCopyMapper().map(candidate, l10n);
+            return '${copy.title} ${copy.subtitle}';
+          },
+          placeLabels: placeLabels,
+        );
         return Column(
           children: [
             Padding(
@@ -127,8 +148,8 @@ class _DiscoverySearchPageState extends State<DiscoverySearchPage> {
             ),
             ActiveFilterChips(
               query: widget.controller.query,
-              onRemove: (key, value) =>
-                  widget.controller.query.without(key, value),
+              placeLabels: placeLabels,
+              onRemove: widget.controller.removeFilter,
               onClearAll: widget.controller.clearFilters,
             ),
             Expanded(
@@ -189,6 +210,7 @@ class _DiscoverySearchPageState extends State<DiscoverySearchPage> {
       context,
       controller: widget.controller,
       repository: widget.repository,
+      placeLabels: _placeLabels,
     );
     if (mounted) setState(() {});
   }

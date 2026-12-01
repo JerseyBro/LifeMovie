@@ -98,11 +98,125 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @yearPairTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'同一个地方，不同年份'**
+  String get yearPairTitle;
+
+  /// No description provided for @yearPairLabel.
+  ///
+  /// In zh, this message translates to:
+  /// **'{year} 年'**
+  String yearPairLabel(int year);
+
+  /// No description provided for @storyFactSamePlace.
+  ///
+  /// In zh, this message translates to:
+  /// **'从 {first} 年到 {last} 年，相册里有 {years} 个年份拍下了这个地方。'**
+  String storyFactSamePlace(int first, int last, int years);
+
+  /// No description provided for @storyFactAcrossYears.
+  ///
+  /// In zh, this message translates to:
+  /// **'这些影像最早拍于 {first} 年，最近拍于 {last} 年，中间共记录了 {years} 个年份。'**
+  String storyFactAcrossYears(int first, int last, int years);
+
+  /// No description provided for @storyFactOneDate.
+  ///
+  /// In zh, this message translates to:
+  /// **'这段记忆里有拍摄日期的影像，都拍于 {date}。'**
+  String storyFactOneDate(String date);
+
+  /// No description provided for @storyFactDateRange.
+  ///
+  /// In zh, this message translates to:
+  /// **'这段记忆里最早的拍摄日期是 {first}，最近的是 {last}。'**
+  String storyFactDateRange(String first, String last);
+
   /// No description provided for @appTitle.
   ///
   /// In zh, this message translates to:
   /// **'LifeMovie'**
   String get appTitle;
+
+  /// No description provided for @storyLibraryTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'我的回忆'**
+  String get storyLibraryTitle;
+
+  /// No description provided for @storyLibrarySaved.
+  ///
+  /// In zh, this message translates to:
+  /// **'已保存'**
+  String get storyLibrarySaved;
+
+  /// No description provided for @storyLibraryHidden.
+  ///
+  /// In zh, this message translates to:
+  /// **'已隐藏'**
+  String get storyLibraryHidden;
+
+  /// No description provided for @storyLibrarySave.
+  ///
+  /// In zh, this message translates to:
+  /// **'留下这段'**
+  String get storyLibrarySave;
+
+  /// No description provided for @storyLibraryUnsave.
+  ///
+  /// In zh, this message translates to:
+  /// **'取消保存'**
+  String get storyLibraryUnsave;
+
+  /// No description provided for @storyLibraryHide.
+  ///
+  /// In zh, this message translates to:
+  /// **'隐藏这段'**
+  String get storyLibraryHide;
+
+  /// No description provided for @storyLibraryRestore.
+  ///
+  /// In zh, this message translates to:
+  /// **'恢复显示'**
+  String get storyLibraryRestore;
+
+  /// No description provided for @storyLibraryWriteFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'未能更新这段回忆，请重试。'**
+  String get storyLibraryWriteFailed;
+
+  /// No description provided for @storyLibraryUndo.
+  ///
+  /// In zh, this message translates to:
+  /// **'撤销'**
+  String get storyLibraryUndo;
+
+  /// No description provided for @storyLibraryHiddenNotice.
+  ///
+  /// In zh, this message translates to:
+  /// **'这段回忆已隐藏'**
+  String get storyLibraryHiddenNotice;
+
+  /// No description provided for @storyLibraryEmptySaved.
+  ///
+  /// In zh, this message translates to:
+  /// **'保存一段回忆后，可以在这里找到它。'**
+  String get storyLibraryEmptySaved;
+
+  /// No description provided for @storyLibraryEmptyHidden.
+  ///
+  /// In zh, this message translates to:
+  /// **'当前没有可恢复的回忆。'**
+  String get storyLibraryEmptyHidden;
+
+  /// No description provided for @discoveryLoadFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂时无法读取回忆，请重试。'**
+  String get discoveryLoadFailed;
 
   /// No description provided for @onboardingTitle.
   ///
@@ -469,6 +583,30 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'Live Photo'**
   String get infoTypeLivePhoto;
+
+  /// No description provided for @livePhotoUnavailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'暂时无法播放实况，松开后可再试'**
+  String get livePhotoUnavailable;
+
+  /// No description provided for @livePhotoHold.
+  ///
+  /// In zh, this message translates to:
+  /// **'按住播放实况'**
+  String get livePhotoHold;
+
+  /// No description provided for @livePhotoPlay.
+  ///
+  /// In zh, this message translates to:
+  /// **'播放实况'**
+  String get livePhotoPlay;
+
+  /// No description provided for @livePhotoStop.
+  ///
+  /// In zh, this message translates to:
+  /// **'停止播放实况'**
+  String get livePhotoStop;
 
   /// No description provided for @editorCancel.
   ///
