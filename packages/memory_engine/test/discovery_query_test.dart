@@ -238,6 +238,39 @@ void main() {
   });
 
   group('DiscoverySearchService', () {
+    test('typed years agree with filters across gaps and limited access', () {
+      final trip = _candidate(
+        'gap',
+        MemoryCandidateType.travelStory,
+        start: DateTime(2018),
+        end: DateTime(2025),
+        mediaIds: ['old', 'recent', 'now-hidden'],
+      );
+      final accessible = MemoryContext(
+        assets: [
+          _asset('old', year: 2018),
+          _asset('recent', year: 2025),
+          _asset('other-story', year: 2020),
+        ],
+      );
+      for (final year in [2018, 2020, 2025]) {
+        final expected = const DiscoveryQueryEngine().filter(
+          MemoryDiscoveryQuery(years: [year]),
+          [trip],
+          accessible,
+        );
+        for (final query in ['$year', '${year}年', '${year}年 旅途']) {
+          final matches = const DiscoverySearchService().search(
+            query: query,
+            candidates: [trip],
+            context: accessible,
+          );
+          expect(matches, expected);
+          expect(matches.isNotEmpty, year != 2020);
+        }
+      }
+    });
+
     const engine = DiscoveryQueryEngine();
     const search = DiscoverySearchService();
 
