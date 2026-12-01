@@ -1,11 +1,6 @@
 <!-- JAES:BEGIN -->
-# JAES Lite
+# JAES Lite · lifemovie
 
+新克隆先按根 `AGENTS.md` 的固定版本命令初始化。
 @.jaes/ENTRY.md
-@.jaes/AGENTS.md
-@.jaes/projects/lifemovie/PROJECT.md
-@.jaes/projects/lifemovie/ARCHITECTURE.md
-@.jaes/projects/lifemovie/BOUNDARIES.md
-
-根据任务读取 `.jaes/skills/` 中对应 Skill。
 <!-- JAES:END -->
